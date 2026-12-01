@@ -1,5 +1,5 @@
 # VoIP Patrol
-![GitHub Logo](VP_Logo_1200px-11th_Airborne_Division.patch_small2.jpg)
+![GitHub Logo](vr_logo.png)
 
 ## Important note:
 
