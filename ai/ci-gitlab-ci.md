@@ -19,7 +19,7 @@ voip_test:
     - shell-docker   # runner tag for a shell executor with Docker
   script:
     - mkdir -p output
-    - ./build_image.sh
+    - docker/build_image.sh
     - |
       docker run --rm \
         --net=host \
@@ -31,9 +31,9 @@ voip_test:
         -e PORT=5060 \
         -e LOG_LEVEL=2 \
         -e LOG_LEVEL_FILE=10 \
-        -e "VP_ENV_SIP_USER=$VP_ENV_SIP_USER" \
-        -e "VP_ENV_SIP_PASS=$VP_ENV_SIP_PASS" \
-        voip_patrol_local
+        -e "VR_ENV_SIP_USER=$VR_ENV_SIP_USER" \
+        -e "VR_ENV_SIP_PASS=$VR_ENV_SIP_PASS" \
+        voip_ranger
   artifacts:
     when: always
     paths:
@@ -56,7 +56,7 @@ voip_test:
     DOCKER_TLS_CERTDIR: "/certs"
   script:
     - mkdir -p output
-    - ./build_image.sh
+    - docker/build_image.sh
     - |
       docker run --rm \
         --net=host \
@@ -65,9 +65,9 @@ voip_test:
         -v "$CI_PROJECT_DIR/voice_ref_files:/voice_ref_files" \
         -e XML_CONF=my_scenario \
         -e RESULT_FILE=result.json \
-        -e "VP_ENV_SIP_USER=$VP_ENV_SIP_USER" \
-        -e "VP_ENV_SIP_PASS=$VP_ENV_SIP_PASS" \
-        voip_patrol_local
+        -e "VR_ENV_SIP_USER=$VR_ENV_SIP_USER" \
+        -e "VR_ENV_SIP_PASS=$VR_ENV_SIP_PASS" \
+        voip_ranger
   artifacts:
     when: always
     paths:
@@ -83,20 +83,16 @@ stages:
   - test
 
 variables:
-  IMAGE_TAG: voip_patrol_local
+  IMAGE_TAG: voip_ranger
 
 build_image:
   stage: build
   tags:
     - shell-docker
   script:
-    - ./build_image.sh
-  # Cache the built image across pipeline runs by saving/loading a tarball.
-  # Omit this block if builds are fast enough to skip caching.
-  cache:
-    key: voip-patrol-image-$CI_COMMIT_REF_SLUG
-    paths:
-      - .docker-cache/
+    - docker/build_image.sh
+  # With a shell executor the image stays in the host's Docker after this job,
+  # so the test jobs below can use it as long as they run on the same runner host.
 
 voip_outbound:
   stage: test
@@ -115,9 +111,9 @@ voip_outbound:
         -e RESULT_FILE=outbound.json \
         -e PORT=5060 \
         -e LOG_LEVEL=2 \
-        -e "VP_ENV_SIP_USER=$VP_ENV_SIP_USER" \
-        -e "VP_ENV_SIP_PASS=$VP_ENV_SIP_PASS" \
-        voip_patrol_local
+        -e "VR_ENV_SIP_USER=$VR_ENV_SIP_USER" \
+        -e "VR_ENV_SIP_PASS=$VR_ENV_SIP_PASS" \
+        voip_ranger
   artifacts:
     when: always
     paths:
@@ -140,9 +136,9 @@ voip_registration:
         -e RESULT_FILE=registration.json \
         -e PORT=5060 \
         -e LOG_LEVEL=2 \
-        -e "VP_ENV_SIP_USER=$VP_ENV_SIP_USER" \
-        -e "VP_ENV_SIP_PASS=$VP_ENV_SIP_PASS" \
-        voip_patrol_local
+        -e "VR_ENV_SIP_USER=$VR_ENV_SIP_USER" \
+        -e "VR_ENV_SIP_PASS=$VR_ENV_SIP_PASS" \
+        voip_ranger
   artifacts:
     when: always
     paths:
@@ -154,7 +150,7 @@ The two test jobs run in parallel (both in the `test` stage) and both upload art
 
 ## Handling exit codes
 
-GitLab CI fails a job when a script command returns a non-zero exit code. `docker run` propagates the voip_patrol exit code automatically.
+GitLab CI fails a job when a script command returns a non-zero exit code. `docker run` propagates the voip_ranger exit code automatically.
 
 To add context to the failure message:
 
@@ -162,20 +158,21 @@ To add context to the failure message:
   script:
     - mkdir -p output
     - |
+      # GitLab runs scripts with "set -e": "|| EXIT=$?" keeps a failing docker run from ending the job before the case below
+      EXIT=0
       docker run --rm --net=host \
         -v "$CI_PROJECT_DIR/xml:/xml" \
         -v "$CI_PROJECT_DIR/output:/output" \
         -e XML_CONF=my_scenario \
         -e RESULT_FILE=result.json \
-        -e "VP_ENV_SIP_USER=$VP_ENV_SIP_USER" \
-        -e "VP_ENV_SIP_PASS=$VP_ENV_SIP_PASS" \
-        voip_patrol_local
-      EXIT=$?
+        -e "VR_ENV_SIP_USER=$VR_ENV_SIP_USER" \
+        -e "VR_ENV_SIP_PASS=$VR_ENV_SIP_PASS" \
+        voip_ranger || EXIT=$?
       case $EXIT in
         0) echo "All VoIP tests passed" ;;
         2) echo "VoIP tests FAILED — check output/result.json" ; exit 2 ;;
         3) echo "Task mismatch — an expected test did not run" ; exit 3 ;;
-        *) echo "Fatal voip_patrol error (exit $EXIT)" ; exit $EXIT ;;
+        *) echo "Fatal voip_ranger error (exit $EXIT)" ; exit $EXIT ;;
       esac
 ```
 
@@ -185,10 +182,10 @@ Set these in GitLab → Settings → CI/CD → Variables. Mark them **Masked** t
 
 | Variable | Description |
 | -------- | ----------- |
-| `VP_ENV_SIP_USER` | SIP authentication username |
-| `VP_ENV_SIP_PASS` | SIP authentication password |
+| `VR_ENV_SIP_USER` | SIP authentication username |
+| `VR_ENV_SIP_PASS` | SIP authentication password |
 
-Variables prefixed with `VP_ENV_` are substituted into scenario XML values at runtime (see `scenarios.md`).
+Variables prefixed with `VR_ENV_` are substituted into scenario XML values at runtime (see `scenarios.md`). The legacy `VP_ENV_` prefix is still recognized for backward compatibility.
 
 ## Running only on specific branches
 

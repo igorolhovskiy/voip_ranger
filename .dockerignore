@@ -1,0 +1,11 @@
+.git
+**/.git
+docker/output
+docker/log
+output
+*.o
+CMakeCache.txt
+CMakeFiles
+cmake_install.cmake
+Makefile
+voip_ranger

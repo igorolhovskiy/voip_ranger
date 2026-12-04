@@ -3,7 +3,7 @@
     <actions>
         <action type="accept"
             transport="tls"
-            account="default"
+            match_account="default"
             max_duration="260" hangup="250"
             play_dtmf="0123456789#*"
             play="voice_ref_files/reference_8000.wav"
@@ -12,6 +12,6 @@
             call_count="1"
         />
         <!-- wait for new calls until call_count is reached -->
-        <action type="wait" ms="complete"/>
+        <action type="wait" ms="-1" complete="true"/>
     </actions>
 </config>

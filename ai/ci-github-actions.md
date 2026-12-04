@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- The `voip_patrol_local` Docker image must be built and available on the runner, **or** the workflow must build it as a step.
+- The `voip_ranger` Docker image must be built and available on the runner, **or** the workflow must build it as a step.
 - The runner must be Linux-based for `--net=host` to work.
 - SIP credentials should be stored as GitHub Actions secrets, not in XML files.
 
@@ -23,8 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build voip_patrol image
-        run: ./build_image.sh
+      - name: Build voip_ranger image
+        run: docker/build_image.sh
 
       - name: Create output directory
         run: mkdir -p output
@@ -41,15 +41,15 @@ jobs:
             -e PORT=5060 \
             -e LOG_LEVEL=2 \
             -e LOG_LEVEL_FILE=10 \
-            -e VP_ENV_SIP_USER=${{ secrets.SIP_USER }} \
-            -e VP_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
-            voip_patrol_local
+            -e VR_ENV_SIP_USER=${{ secrets.SIP_USER }} \
+            -e VR_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
+            voip_ranger
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: voip-patrol-results
+          name: voip-ranger-results
           path: output/
 ```
 
@@ -65,9 +65,9 @@ jobs:
             -v ${{ github.workspace }}/output:/output \
             -e XML_CONF=scenario_a \
             -e RESULT_FILE=scenario_a.json \
-            -e VP_ENV_SIP_USER=${{ secrets.SIP_USER }} \
-            -e VP_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
-            voip_patrol_local
+            -e VR_ENV_SIP_USER=${{ secrets.SIP_USER }} \
+            -e VR_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
+            voip_ranger
 
       - name: Run scenario B
         run: |
@@ -76,9 +76,9 @@ jobs:
             -v ${{ github.workspace }}/output:/output \
             -e XML_CONF=scenario_b \
             -e RESULT_FILE=scenario_b.json \
-            -e VP_ENV_SIP_USER=${{ secrets.SIP_USER }} \
-            -e VP_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
-            voip_patrol_local
+            -e VR_ENV_SIP_USER=${{ secrets.SIP_USER }} \
+            -e VR_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
+            voip_ranger
 ```
 
 Each `docker run` step fails independently. If scenario A fails with exit 2, scenario B is still skipped by default (unless you add `if: always()` to subsequent steps). Decide per-scenario whether failures should block the rest.
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build image
-        run: ./build_image.sh
+        run: docker/build_image.sh
 
       - name: Create output dir
         run: mkdir -p output
@@ -118,9 +118,9 @@ jobs:
             -v ${{ github.workspace }}/voice_ref_files:/voice_ref_files \
             -e XML_CONF=${{ matrix.scenario.name }} \
             -e RESULT_FILE=${{ matrix.scenario.result }} \
-            -e VP_ENV_SIP_USER=${{ secrets.SIP_USER }} \
-            -e VP_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
-            voip_patrol_local
+            -e VR_ENV_SIP_USER=${{ secrets.SIP_USER }} \
+            -e VR_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
+            voip_ranger
 
       - name: Upload ${{ matrix.scenario.name }} results
         if: always()
@@ -134,28 +134,30 @@ jobs:
 
 ## Caching the Docker image build
 
-PJSIP compilation is slow (~10 min cold). Cache the build context:
+PJSIP compilation is slow (~10 min cold). `docker/build_image.sh` always builds without cache, so use Buildx with the GitHub Actions cache instead:
 
 ```yaml
-      - name: Cache Docker layers
-        uses: actions/cache@v4
-        with:
-          path: /tmp/.buildx-cache
-          key: voip-patrol-${{ hashFiles('voip_patrol/src/**', 'Dockerfile', 'pjproject/**/*.c', 'pjproject/**/*.h') }}
-          restore-keys: |
-            voip-patrol-
+      - uses: docker/setup-buildx-action@v3
 
       - name: Build image
-        run: ./build_image.sh
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: voip_ranger
+          load: true          # make the image available to "docker run"
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 ```
 
 Alternatively, push the built image to a container registry and pull it in CI instead of rebuilding:
 
 ```yaml
-      - name: Pull voip_patrol image
-        run: docker pull ghcr.io/${{ github.repository }}/voip_patrol:latest
-        # Tag it so the run command matches
-        run: docker tag ghcr.io/${{ github.repository }}/voip_patrol:latest voip_patrol_local
+      - name: Pull voip_ranger image
+        run: |
+          docker pull ghcr.io/${{ github.repository }}/voip_ranger:latest
+          # Tag it so the run command matches
+          docker tag ghcr.io/${{ github.repository }}/voip_ranger:latest voip_ranger
 ```
 
 ## Handling exit codes explicitly
@@ -165,16 +167,17 @@ If you need to differentiate exit code 2 (test failures) from exit code 3 (task 
 ```yaml
       - name: Run scenario and capture exit code
         id: voip
-        continue-on-error: true
         run: |
+          # GitHub runs "bash -e": disable it so a failing docker run does not end the step before the exit code is saved
+          set +e
           docker run --rm --net=host \
             -v ${{ github.workspace }}/xml:/xml \
             -v ${{ github.workspace }}/output:/output \
             -e XML_CONF=my_scenario \
             -e RESULT_FILE=result.json \
-            -e VP_ENV_SIP_USER=${{ secrets.SIP_USER }} \
-            -e VP_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
-            voip_patrol_local
+            -e VR_ENV_SIP_USER=${{ secrets.SIP_USER }} \
+            -e VR_ENV_SIP_PASS=${{ secrets.SIP_PASS }} \
+            voip_ranger
           echo "voip_exit=$?" >> $GITHUB_OUTPUT
 
       - name: Report result
@@ -184,7 +187,7 @@ If you need to differentiate exit code 2 (test failures) from exit code 3 (task 
             0) echo "All tests passed" ;;
             2) echo "::error::Tests failed — check result.json" ; exit 2 ;;
             3) echo "::error::Task mismatch — a test did not run or unexpected call arrived" ; exit 3 ;;
-            *) echo "::error::Fatal voip_patrol error (exit $EXIT)" ; exit $EXIT ;;
+            *) echo "::error::Fatal voip_ranger error (exit $EXIT)" ; exit $EXIT ;;
           esac
 
       - name: Upload results
@@ -201,8 +204,8 @@ In GitHub repository settings → Secrets and variables → Actions, add:
 
 | Secret name | Example value | Used as |
 | ----------- | ------------- | ------- |
-| `SIP_USER` | `alice` | `VP_ENV_SIP_USER` |
-| `SIP_PASS` | `secret123` | `VP_ENV_SIP_PASS` |
+| `SIP_USER` | `alice` | `VR_ENV_SIP_USER` |
+| `SIP_PASS` | `secret123` | `VR_ENV_SIP_PASS` |
 
 Reference in the workflow as `${{ secrets.SIP_USER }}`. These values are masked in logs.
 

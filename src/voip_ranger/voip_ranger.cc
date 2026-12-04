@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2024 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
+ * Copyright (C) 2016-2026 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
 
  *
  * This program is free software; you can redistribute it and/or modify
@@ -17,11 +17,11 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA~
  */
 
-#include "voip_patrol.hh"
-#include "mod_voip_patrol.hh"
+#include "voip_ranger.hh"
+#include "mod_voip_ranger.hh"
 #include "action.hh"
 #include "check.hh"
-#define THIS_FILE "voip_patrol.cc"
+#define THIS_FILE "voip_ranger.cc"
 #include <pjsua2/account.hpp>
 #include <pjsua2/call.hpp>
 #include <pjsua2/endpoint.hpp>
@@ -462,9 +462,9 @@ string make_indexed_recording (const string &base, int index) {
  */
 
 /*
- * Voip_patrol version of call_param since it was not exposed and we want more control over makeCall
+ * Voip_ranger version of call_param since it was not exposed and we want more control over makeCall
  */
-struct vp_call_param {
+struct vr_call_param {
 	pjsua_msg_data      msg_data;
 	pjsua_msg_data     *p_msg_data;
 	pjsua_call_setting  opt;
@@ -473,13 +473,13 @@ struct vp_call_param {
 	pj_str_t           *p_reason;
 	pjmedia_sdp_session *sdp;
 public:
-	vp_call_param(const SipTxOption &tx_option);
-	vp_call_param(const SipTxOption &tx_option, const CallSetting &setting,
+	vr_call_param(const SipTxOption &tx_option);
+	vr_call_param(const SipTxOption &tx_option, const CallSetting &setting,
                const string &reason_str, pj_pool_t *pool = NULL,
                const string &sdp_str = "");
 };
 
-vp_call_param::vp_call_param(const SipTxOption &tx_option) {
+vr_call_param::vr_call_param(const SipTxOption &tx_option) {
 	pjsua_msg_data_init(&msg_data);
 	if (!tx_option.isEmpty()) {
 		tx_option.toPj(msg_data);
@@ -490,7 +490,7 @@ vp_call_param::vp_call_param(const SipTxOption &tx_option) {
 	sdp = NULL;
 }
 
-vp_call_param::vp_call_param(const SipTxOption &tx_option, const CallSetting &setting,
+vr_call_param::vr_call_param(const SipTxOption &tx_option, const CallSetting &setting,
                        const string &reason_str, pj_pool_t *pool,
                        const string &sdp_str) {
 	pjsua_msg_data_init(&msg_data);
@@ -563,7 +563,7 @@ void TestCall::onCallTransferStatus(OnCallTransferStatusParam &prm) {
 
 void TestCall::makeCall(const string &dst_uri, const CallOpParam &prm, const string &to_uri) {
 	pj_str_t pj_to_uri = str2Pj(dst_uri);
-	vp_call_param param(prm.txOption, prm.opt, prm.reason);
+	vr_call_param param(prm.txOption, prm.opt, prm.reason);
 
 	// pjsua_call_setting
 	if (test->late_start) {
@@ -576,7 +576,7 @@ void TestCall::makeCall(const string &dst_uri, const CallOpParam &prm, const str
 	}
 
 	if (!to_uri.empty()) {
-		// No pjsua_msg_data_init() here: the vp_call_param constructor already
+		// No pjsua_msg_data_init() here: the vr_call_param constructor already
 		// initialised msg_data and filled hdr_list with the x-headers, re-initialising
 		// would drop them.
 		param.p_msg_data = &param.msg_data;
@@ -606,7 +606,7 @@ TestCall::~TestCall() {
 		Test* test_to_delete = nullptr;
 		// Keep a Config* alive across `test = nullptr`: unlocking through
 		// `test->config` after nulling was a null dereference that also
-		// leaked the lock, deadlocking vp_on_rx_request on the next REFER.
+		// leaked the lock, deadlocking vr_on_rx_request on the next REFER.
 		Config *config = test->config;
 		{
 			std::lock_guard<std::mutex> lock(config->checking_calls);
@@ -1000,7 +1000,7 @@ void TestCall::onCallState(OnCallStateParam &prm) {
 		if (pjsip_rxdata && pjsip_rxdata->msg_info.msg && pjsip_rxdata->msg_info.msg->type == PJSIP_REQUEST_MSG) {
 			std::string method = pj2Str(pjsip_rxdata->msg_info.msg->line.req.method.name);
 			LOG(logINFO) <<__FUNCTION__<<": "+ method;
-			// REFER is checked in mod_voip_patrol; skip to avoid double-applying.
+			// REFER is checked in mod_voip_ranger; skip to avoid double-applying.
 			if (method != "REFER" && test) {
 				std::string message;
 				message.append(pjsip_rxdata->msg_info.msg_buf, pjsip_rxdata->msg_info.len);
@@ -1049,8 +1049,8 @@ void TestCall::onCallState(OnCallStateParam &prm) {
 			test->peer_socket = pjsip_data->tp_info.dst_name;
 			test->peer_socket = test->peer_socket +":"+ std::to_string(pjsip_data->tp_info.dst_port);
 		}
-		if (test->state != VPT_DONE && test->wait_state && (int)test->wait_state <= (int)ci.state ) {
-			test->state = VPT_RUN;
+		if (test->state != VPR_DONE && test->wait_state && (int)test->wait_state <= (int)ci.state ) {
+			test->state = VPR_RUN;
 			LOG(logDEBUG) <<__FUNCTION__<<": [test-wait-return]";
 		}
 		LOG(logINFO) <<__FUNCTION__<<": ["<<getId()<<"]role["<<(ci.role==0?"CALLER":"CALLEE")<<"]id["<<ci.callIdString
@@ -1066,7 +1066,7 @@ void TestCall::onCallState(OnCallStateParam &prm) {
 		test->result_cause_code = (int)ci.lastStatusCode;
 		test->reason = ci.lastReason;
 		if (ci.state == PJSIP_INV_STATE_DISCONNECTED || (test->hangup_duration && ci.connectDuration.sec >= test->hangup_duration) ){
-			if (test->state != VPT_DONE) {
+			if (test->state != VPR_DONE) {
 				test->update_result();
 			}
 			if (ci.state == PJSIP_INV_STATE_DISCONNECTED) {
@@ -1106,8 +1106,8 @@ void TestCall::onCallState(OnCallStateParam &prm) {
 		test->rtp_stats_ready = true;
 		test->update_result();
 		// Drop REFER dedupe state for this Call-ID; retransmits after hangup
-		// are ignored via is_disconnecting() in vp_get_refer_policy.
-		vp_clear_refer_seen(ci.callIdString.empty() ? test->sip_call_id : ci.callIdString);
+		// are ignored via is_disconnecting() in vr_get_refer_policy.
+		vr_clear_refer_seen(ci.callIdString.empty() ? test->sip_call_id : ci.callIdString);
 
 		LOG(logINFO) <<__FUNCTION__<<": [Call disconnected]:"<< res;
 
@@ -1236,7 +1236,7 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 		call->test->sip_call_id = ci.callIdString;
 		call->test->transport = pjsip_data->tp_info.transport->type_name;
 		call->test->peer_socket = iprm.rdata.srcAddress;
-		call->test->state = VPT_RUN_WAIT;
+		call->test->state = VPR_RUN_WAIT;
 		call->test->rtp_stats = rtp_stats = true;
 
 		LOG(logINFO) <<__FUNCTION__<<": rtp_stats:" << rtp_stats;
@@ -1257,7 +1257,7 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 		LOG(logINFO) <<__FUNCTION__<<": play file:" << play;
 
 		if (wait_state != INV_STATE_NULL) {
-			call->test->state = VPT_RUN_WAIT;
+			call->test->state = VPR_RUN_WAIT;
 		}
 
 		call->test->play_dtmf = play_dtmf;
@@ -1270,7 +1270,7 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 	// }
 
 	// Guarded: config->calls is scanned by do_wait (main thread) and
-	// vp_on_rx_request under checking_calls.
+	// vr_on_rx_request under checking_calls.
 	config->checking_calls.lock();
 	config->calls.push_back(call);
 	config->checking_calls.unlock();
@@ -1382,7 +1382,7 @@ void TestAccount::onInstantMessageStatus(OnInstantMessageStatusParam &prm) {
 
 }
 
-bool vp_set_mwi_enabled(int acc_id, bool enabled, unsigned expires_if_enabling) {
+bool vr_set_mwi_enabled(int acc_id, bool enabled, unsigned expires_if_enabling) {
 	pj_pool_t *pool = pjsua_pool_create("subscribe_mwi", 512, 512);
 	if (!pool) {
 		LOG(logERROR) << __FUNCTION__ << ": failed to allocate pool for MWI config";
@@ -1622,7 +1622,7 @@ void Test::update_result() {
 	bool success = false;
 	get_time_string(now, sizeof(now));
 	end_time = now;
-	state = VPT_DONE;
+	state = VPR_DONE;
 	std::string res = "FAIL";
 	std::string res_text = "No info";
 
@@ -2025,7 +2025,7 @@ bool Config::removeCall(TestCall *call) {
 		if (*it == call) {
 			found = true;
 			if (call->test && !call->test->sip_call_id.empty()) {
-				vp_clear_refer_seen(call->test->sip_call_id);
+				vr_clear_refer_seen(call->test->sip_call_id);
 			}
 			calls.erase(it);
 			break;
@@ -2148,7 +2148,7 @@ replay:
 				sh.hName = ezxml_attr(xml_xhdr, "name");
 				sh.hValue = ezxml_attr(xml_xhdr, "value");
 
-				if (sh.hValue.compare(0, 7, "VP_ENV_") == 0){
+				if (is_env_ref(sh.hValue)){
 					if (const char* h_val = std::getenv(sh.hValue.c_str())) {
 						LOG(logINFO) << __FUNCTION__ << ":" << sh.hValue << " substitution x-header:" << sh.hName << " " << h_val;
 
@@ -2283,10 +2283,10 @@ replay:
 
 
 /*
-*   VoipPatrolEndpoint implementation
+*   VoipRangerEndpoint implementation
 */
 
-void VoipPatrolEnpoint::onSelectAccount(OnSelectAccountParam &param) {
+void VoipRangerEndpoint::onSelectAccount(OnSelectAccountParam &param) {
 	LOG(logDEBUG) <<__FUNCTION__<<" account_index:" << param.accountIndex << "\n" << param.rdata.wholeMsg;
 
 	pjsip_rx_data* pjsip_data = (pjsip_rx_data *) param.rdata.pjRxData;
@@ -2300,8 +2300,8 @@ void VoipPatrolEnpoint::onSelectAccount(OnSelectAccountParam &param) {
 
 	std::string to;
 
-	// Check if we have vp_acc parameter in RURI
-	char param_account_name[] = "vp_acc";
+	// Check if we have vr_acc parameter in RURI
+	char param_account_name[] = "vr_acc";
 	pj_str_t param_account_pj_str = pj_str(param_account_name);
 	pjsip_param* is_account = pjsip_param_find(&((pjsip_sip_uri*) request_line)->other_param, &param_account_pj_str);
 
@@ -2335,7 +2335,7 @@ void VoipPatrolEnpoint::onSelectAccount(OnSelectAccountParam &param) {
 	param.accountIndex = acc_info.id;
 }
 
-void VoipPatrolEnpoint::setCodecs(string &name, int priority) {
+void VoipRangerEndpoint::setCodecs(string &name, int priority) {
 	const CodecInfoVector2 codecs = codecEnum2();
 	transform(name.begin(), name.end(), name.begin(), ::tolower);
 	for (auto & c : codecs) {
@@ -2353,7 +2353,7 @@ void VoipPatrolEnpoint::setCodecs(string &name, int priority) {
 
 // Deferred hangup handler, scheduled by onCallTransferStatus() (or do_wait() in action.cc) via utilTimerSchedule().
 // Runs on the PJSIP event loop after the dialog mutex has been released, making it safe to call hangup() here.
-void VoipPatrolEnpoint::onTimer(const OnTimerParam &prm) {
+void VoipRangerEndpoint::onTimer(const OnTimerParam &prm) {
 	TestCall *call = (TestCall *)prm.userData;
 	// Validate that the call is still tracked before touching it —
 	// it may have already been cleaned up between the timer being scheduled and firing
@@ -2381,7 +2381,7 @@ int main(int argc, char **argv){
 
 	pjsip_cfg()->endpt.disable_secure_dlg_check = 1;
 
-	VoipPatrolEnpoint ep;
+	VoipRangerEndpoint ep;
 
 	std::string conf_fn = "conf.xml";
 	std::string log_fn = "";
@@ -2407,33 +2407,33 @@ int main(int argc, char **argv){
 	for (int i = 1; i < argc; ++i) {
 		std::string arg = argv[i];
 		if ((arg == "-h") || (arg == "--help")) {
-			LOG(logINFO) <<"\n"<< argv[0] <<"                                \n"\
-            " -v --version                      voip_patrol version       \n"\
-            " --log-level-file <0-10>           file log level            \n"\
-            " --log-level-console <0-10>        console log level         \n"\
-            " -p --port <5060>                  local port                \n"\
-            " -c,--conf <conf.xml>              XML scenario file         \n"\
-            " -l,--log <logfilename>            voip_patrol log file name \n"\
-            " -t, timer_ms <ms>                 pjsua timer_d for transaction default to 32s\n"\
-            " -o,--output <result.json>         json result file name, another file suffixed with \".pjsua\" will also be created with all the logs from PJ-SIP \n"\
-            " --tls-calist <path/file_name>     TLS CA list (pem format)     \n"\
-            " --tls-privkey <path/file_name>    TLS private key (pem format) \n"\
-            " --tls-cert <path/file_name>       TLS certificate (pem format) \n"\
-            " --tls-verify-server               TLS verify server certificate \n"\
-            " --tls-verify-client               TLS verify client certificate \n"\
-            " --rewrite-ack-transport           WIP first use case of rewriting messages before they are sent \n"\
-            " --graceful-shutdown               Wait a few seconds when shutting down\n"\
-            " --tcp / --udp                     Only listen to TCP/UDP    \n"\
-            " --ip-addr <IP>                    Use the specified address as SIP and RTP addresses\n"\
-            " --bound-addr <IP>                 Bind transports to this IP interface\n"\
- 			" --rtp-port <1-65535>              Starting port of the range used for RTP\n"\
-            " --rtp-port-end <1-65535>          End of of the range range used for RTP\n"\
-            " --nameserver <IP|host>            DNS nameserver for SIP SRV/NAPTR resolution; repeat for multiple\n"\
-            " --max-calls <N>                   Maximum number of concurrent calls (default and maximum 512)\n"\
-            "                                                             \n";
+			LOG(logINFO) <<"\n"<< argv[0] <<"\n"
+			" -h, --help                        Show this help and exit\n"
+			" -v, --version                     Show the voip_ranger version and exit\n"
+			" -c, --conf <file>                 XML scenario file, default " << conf_fn << "\n"
+			" -o, --output <file>               JSON result file, default " << log_test_fn << ". Another file suffixed with \".pjsua\" is also created with all the logs from PJSIP\n"
+			" -l, --log <file>                  voip_ranger log file name\n"
+			" --log-level-file <0-10>           File log level, default " << log_level_file << "\n"
+			" --log-level-console <0-10>        Console log level, default " << log_level_console << "\n"
+			" -p, --port <port>                 Local SIP port, default " << port << ". TLS listens on port + 1\n"
+			" -t, --timer_ms <ms>               pjsua transaction timer D, default 32s\n"
+			" --tcp / --udp                     Only listen to TCP / UDP\n"
+			" --ip-addr <IP>                    Use the specified address as SIP and RTP addresses\n"
+			" --bound-addr <IP>                 Bind transports to this IP interface\n"
+			" --rtp-port <1-65535>              First port of the RTP port range, default " << config.rtp_cfg.port << "\n"
+			" --rtp-port-end <1-65535>          Last port of the RTP port range\n"
+			" --nameserver <IP|host>            DNS nameserver for SIP SRV/NAPTR resolution; repeat for multiple\n"
+			" --max-calls <N>                   Maximum number of concurrent calls, default and maximum " << PJSUA_MAX_CALLS << "\n"
+			" --tls-calist <file>               TLS CA list (pem format)\n"
+			" --tls-privkey <file>              TLS private key (pem format)\n"
+			" --tls-cert <file>                 TLS certificate (pem format)\n"
+			" --tls-verify-server               Verify the TLS server certificate\n"
+			" --tls-verify-client               Verify the TLS client certificate\n"
+			" --rewrite-ack-transport           WIP: rewrite the ACK transport before it is sent\n"
+			" --graceful-shutdown               Wait a few seconds when shutting down\n";
 			return 0;
 		} else if ( (arg == "-v") || (arg == "--version") ) {
-			LOG(logINFO) <<"version: voip_patrol "<<VERSION<<std::endl;
+			LOG(logINFO) <<"version: voip_ranger "<<VERSION<<std::endl;
 			return 0;
 		} else if ( (arg == "-c") || (arg == "--conf") ) {
 			if (i + 1 < argc) {
@@ -2525,9 +2525,9 @@ int main(int argc, char **argv){
 	if (log_fn.empty()) log_fn = log_test_fn;
 	string log_fn_pjsua = log_fn + ".pjsua";
 	LOG(logINFO) << "\n* * * * * * *\n"
-		"voip_patrol version: "<<VERSION<<"\n"
+		"voip_ranger version: "<<VERSION<<"\n"
 		"configuration: "<<conf_fn<<"\n"
-		"log file (voip_patrol): "<<log_fn<<"\n"
+		"log file (voip_ranger): "<<log_fn<<"\n"
 		"log file (pjsua): "<<log_fn_pjsua<<"\n"
 		"output file: "<<log_test_fn<<"\n"
 		"public_address: "<<config.ip_cfg.public_address<<"\n"
@@ -2550,15 +2550,15 @@ int main(int argc, char **argv){
 	try {
 		ep.libCreate();
 		{
-			// Always register mod_voip_patrol; its behaviours are opt-in
-			// (see mod_voip_patrol.cc), so this doesn't change stock behaviour.
-			vp_set_rewrite_ack(config.rewrite_ack_transport);
-			vp_set_config(&config);
+			// Always register mod_voip_ranger; its behaviours are opt-in
+			// (see mod_voip_ranger.cc), so this doesn't change stock behaviour.
+			vr_set_rewrite_ack(config.rewrite_ack_transport);
+			vr_set_config(&config);
 			struct pjsua_data* pjsua_var = pjsua_get_var();
-			pj_status_t status = pjsip_endpt_register_module(pjsua_var->endpt, &mod_voip_patrol);
+			pj_status_t status = pjsip_endpt_register_module(pjsua_var->endpt, &mod_voip_ranger);
 			PJ_ASSERT_RETURN(status == PJ_SUCCESS, status);
 			// SIP message trace; output is logDEBUG.
-			status = pjsip_endpt_register_module(pjsua_var->endpt, &mod_vp_msg_logger);
+			status = pjsip_endpt_register_module(pjsua_var->endpt, &mod_vr_msg_logger);
 			PJ_ASSERT_RETURN(status == PJ_SUCCESS, status);
 		}
 		EpConfig ep_cfg;
@@ -2752,7 +2752,7 @@ int main(int argc, char **argv){
 	bool disconnecting = true;
 	while (disconnecting) {
 		disconnecting = false;
-		// Iterate over a snapshot: config.calls is also read by vp_on_rx_request
+		// Iterate over a snapshot: config.calls is also read by vr_on_rx_request
 		// (worker thread) under checking_calls, and removeCall() below erases from
 		// it, which would invalidate a live range-for iterator. Never hold
 		// checking_calls across pjsua calls (hangup can block on the dialog mutex
@@ -2824,7 +2824,7 @@ int main(int argc, char **argv){
 
 		Test *mwi_test = acc->mwi_test;
 		acc->mwi_test = nullptr;
-		vp_set_mwi_enabled(acc->getId(), false, 0);
+		vr_set_mwi_enabled(acc->getId(), false, 0);
 		if (!mwi_test->completed) {
 			pending_subscribe_tests.push_back(mwi_test);
 		}

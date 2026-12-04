@@ -3,7 +3,7 @@
 	<actions>
 		<action type="accept"
 			label="TEST-TLS"
-			account="Bob"
+			match_account="Bob"
 			transport="tls"
 			max_duration="2"
 			hangup="1"

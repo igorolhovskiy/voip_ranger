@@ -5,7 +5,7 @@
 - Jenkins agent with Docker installed and the Jenkins process in the `docker` group.
 - Linux agent — `--net=host` is required for real SIP traffic.
 - SIP credentials stored as Jenkins Credentials (Secret Text or Username+Password), not in Jenkinsfiles or XML files.
-- The `voip_patrol_local` Docker image must be built on the agent or pre-loaded.
+- The `voip_ranger` Docker image must be built on the agent or pre-loaded.
 
 ## Declarative pipeline — single scenario
 
@@ -21,7 +21,7 @@ pipeline {
     stages {
         stage('Build image') {
             steps {
-                sh './build_image.sh'
+                sh 'docker/build_image.sh'
             }
         }
 
@@ -39,9 +39,9 @@ pipeline {
                       -e PORT=5060 \
                       -e LOG_LEVEL=2 \
                       -e LOG_LEVEL_FILE=10 \
-                      -e "VP_ENV_SIP_USER=${SIP_USER}" \
-                      -e "VP_ENV_SIP_PASS=${SIP_PASS}" \
-                      voip_patrol_local
+                      -e "VR_ENV_SIP_USER=${SIP_USER}" \
+                      -e "VR_ENV_SIP_PASS=${SIP_PASS}" \
+                      voip_ranger
                 '''
             }
         }
@@ -72,10 +72,10 @@ pipeline {
         stage('Build') {
             agent { label 'linux-docker' }
             steps {
-                sh './build_image.sh'
+                sh 'docker/build_image.sh'
                 // Stash the image as a tarball so parallel stages can load it
-                sh 'docker save voip_patrol_local | gzip > voip_patrol_local.tar.gz'
-                stash name: 'docker-image', includes: 'voip_patrol_local.tar.gz'
+                sh 'docker save voip_ranger | gzip > voip_ranger.tar.gz'
+                stash name: 'docker-image', includes: 'voip_ranger.tar.gz'
                 stash name: 'xml-files', includes: 'xml/**,voice_ref_files/**'
             }
         }
@@ -87,7 +87,7 @@ pipeline {
                     steps {
                         unstash 'docker-image'
                         unstash 'xml-files'
-                        sh 'docker load < voip_patrol_local.tar.gz'
+                        sh 'docker load < voip_ranger.tar.gz'
                         sh 'mkdir -p output'
                         sh '''
                             docker run --rm --net=host \
@@ -96,9 +96,9 @@ pipeline {
                               -v "${WORKSPACE}/voice_ref_files:/voice_ref_files" \
                               -e XML_CONF=outbound_calls \
                               -e RESULT_FILE=outbound.json \
-                              -e "VP_ENV_SIP_USER=${SIP_USER}" \
-                              -e "VP_ENV_SIP_PASS=${SIP_PASS}" \
-                              voip_patrol_local
+                              -e "VR_ENV_SIP_USER=${SIP_USER}" \
+                              -e "VR_ENV_SIP_PASS=${SIP_PASS}" \
+                              voip_ranger
                         '''
                     }
                     post {
@@ -111,7 +111,7 @@ pipeline {
                     steps {
                         unstash 'docker-image'
                         unstash 'xml-files'
-                        sh 'docker load < voip_patrol_local.tar.gz'
+                        sh 'docker load < voip_ranger.tar.gz'
                         sh 'mkdir -p output'
                         sh '''
                             docker run --rm --net=host \
@@ -119,9 +119,9 @@ pipeline {
                               -v "${WORKSPACE}/output:/output" \
                               -e XML_CONF=registration \
                               -e RESULT_FILE=registration.json \
-                              -e "VP_ENV_SIP_USER=${SIP_USER}" \
-                              -e "VP_ENV_SIP_PASS=${SIP_PASS}" \
-                              voip_patrol_local
+                              -e "VR_ENV_SIP_USER=${SIP_USER}" \
+                              -e "VR_ENV_SIP_PASS=${SIP_PASS}" \
+                              voip_ranger
                         '''
                     }
                     post {
@@ -149,9 +149,9 @@ stage('VoIP test') {
                       -v "${WORKSPACE}/output:/output" \
                       -e XML_CONF=my_scenario \
                       -e RESULT_FILE=result.json \
-                      -e "VP_ENV_SIP_USER=${SIP_USER}" \
-                      -e "VP_ENV_SIP_PASS=${SIP_PASS}" \
-                      voip_patrol_local
+                      -e "VR_ENV_SIP_USER=${SIP_USER}" \
+                      -e "VR_ENV_SIP_PASS=${SIP_PASS}" \
+                      voip_ranger
                 '''
             )
             switch (exitCode) {
@@ -165,7 +165,7 @@ stage('VoIP test') {
                     error('Task count mismatch — an expected test did not run, or an unexpected call arrived')
                     break
                 default:
-                    error("Fatal voip_patrol error (exit ${exitCode})")
+                    error("Fatal voip_ranger error (exit ${exitCode})")
             }
         }
     }
@@ -184,7 +184,7 @@ node('linux-docker') {
     ]) {
         try {
             stage('Build') {
-                sh './build_image.sh'
+                sh 'docker/build_image.sh'
             }
 
             stage('Test') {
@@ -196,9 +196,9 @@ node('linux-docker') {
                       -v "${WORKSPACE}/voice_ref_files:/voice_ref_files" \\
                       -e XML_CONF=my_scenario \\
                       -e RESULT_FILE=result.json \\
-                      -e VP_ENV_SIP_USER=\${SIP_USER} \\
-                      -e VP_ENV_SIP_PASS=\${SIP_PASS} \\
-                      voip_patrol_local
+                      -e VR_ENV_SIP_USER=\${SIP_USER} \\
+                      -e VR_ENV_SIP_PASS=\${SIP_PASS} \\
+                      voip_ranger
                 """
             }
         } finally {
@@ -216,8 +216,8 @@ In Jenkins → Manage Jenkins → Credentials → (global) → Add Credential:
 
 | Kind | ID | Usage |
 | ---- | -- | ----- |
-| Secret text | `sip-username` | SIP auth user → `VP_ENV_SIP_USER` |
-| Secret text | `sip-password` | SIP auth password → `VP_ENV_SIP_PASS` |
+| Secret text | `sip-username` | SIP auth user → `VR_ENV_SIP_USER` |
+| Secret text | `sip-password` | SIP auth password → `VR_ENV_SIP_PASS` |
 
 Or use a single **Username with password** credential and bind it:
 
@@ -235,26 +235,26 @@ PJSIP compilation takes several minutes. Options:
 
 **Option 1 — Stash/unstash tarball** (shown in parallel example above): build once, load on each agent. Adds ~30s tarball transfer but saves full rebuild time.
 
-**Option 2 — Pre-build on a dedicated agent**: Run `./build_image.sh` as a cron job on each agent that will run voip_patrol. The image is already present when the pipeline runs.
+**Option 2 — Pre-build on a dedicated agent**: Run `docker/build_image.sh` as a cron job on each agent that will run voip_ranger. The image is already present when the pipeline runs.
 
 **Option 3 — Push to a private registry**:
 
 ```groovy
 stage('Build and push') {
     steps {
-        sh './build_image.sh'
-        sh 'docker tag voip_patrol_local registry.example.com/voip_patrol:latest'
+        sh 'docker/build_image.sh'
+        sh 'docker tag voip_ranger registry.example.com/voip_ranger:latest'
         withCredentials([usernamePassword(credentialsId: 'registry-creds', ...)]) {
             sh 'docker login registry.example.com -u $USERNAME -p $PASSWORD'
-            sh 'docker push registry.example.com/voip_patrol:latest'
+            sh 'docker push registry.example.com/voip_ranger:latest'
         }
     }
 }
 
 stage('Test') {
     steps {
-        sh 'docker pull registry.example.com/voip_patrol:latest'
-        sh 'docker tag registry.example.com/voip_patrol:latest voip_patrol_local'
+        sh 'docker pull registry.example.com/voip_ranger:latest'
+        sh 'docker tag registry.example.com/voip_ranger:latest voip_ranger'
         // run as normal
     }
 }

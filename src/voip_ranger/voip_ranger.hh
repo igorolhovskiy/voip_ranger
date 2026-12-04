@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2024 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
+ * Copyright (C) 2016-2026 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -16,8 +16,8 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA~
  */
 
-#ifndef VOIP_PATROL_H
-#define VOIP_PATROL_H
+#ifndef VOIP_RANGER_H
+#define VOIP_RANGER_H
 #include "action.hh"
 #include <pjsua2.hpp>
 #include <iostream>
@@ -170,7 +170,7 @@ class ResultFile {
 		std::fstream file;
 };
 
-class VoipPatrolEnpoint : public Endpoint {
+class VoipRangerEndpoint : public Endpoint {
 	public:
 		Config *config;
 		void setCodecs(string &list, int priority);
@@ -245,7 +245,7 @@ class Config {
 			int port_range;
 		} rtp_cfg;
 		std::vector<Test *> tests_with_rtp_stats;
-		VoipPatrolEnpoint *ep;
+		VoipRangerEndpoint *ep;
 		std::mutex process_result;
 	private:
 		std::string configFileName;
@@ -274,9 +274,9 @@ string make_indexed_recording (const string &base, int index);
 const char play_silence[] = "silence";
 
 typedef enum test_run_state {
-	VPT_RUN,              // test is running
-	VPT_RUN_WAIT,         // test is running and will block execution when command wait is used
-	VPT_DONE              // test is completed
+	VPR_RUN,              // test is running
+	VPR_RUN_WAIT,         // test is running and will block execution when command wait is used
+	VPR_DONE              // test is completed
 } test_state_t;
 
 class Test {
@@ -325,7 +325,7 @@ class Test {
 		std::string remote_contact;
 		std::string call_direction;
 		std::string sip_call_id {""};
-		// Incoming REFER policy (see mod_voip_patrol.cc); reply/notify values
+		// Incoming REFER policy (see mod_voip_ranger.cc); reply/notify values
 		// apply only when process_transfers is false.
 		bool process_transfers {true};
 		int refer_reply_code {202};
@@ -338,7 +338,7 @@ class Test {
 		std::string expected_dtmf {};
 		std::string cancel_behavoir {""};
 		call_state_t wait_state {INV_STATE_NULL};
-		test_state_t state {VPT_RUN};
+		test_state_t state {VPR_RUN};
 		int call_id {0};
 		std::string recording {""};
 		bool record_early {false};
@@ -484,15 +484,15 @@ class TestBuddy : public Buddy {
 
 bool stob(std::string s);
 
-// mod_voip_patrol behaviour toggles (defined in mod_voip_patrol.cc).
-void vp_set_rewrite_ack(bool enabled);
-void vp_set_config(Config *cfg);
-void vp_clear_refer_seen(const std::string &call_id);
+// mod_voip_ranger behaviour toggles (defined in mod_voip_ranger.cc).
+void vr_set_rewrite_ack(bool enabled);
+void vr_set_config(Config *cfg);
+void vr_clear_refer_seen(const std::string &call_id);
 
 // Raw pjsua-level MWI enable/disable (pjsua2's Account::modify() would reset
 // other account fields to AccountConfig defaults, so this fetches-and-patches
 // the live pjsua config directly instead). expires_if_enabling is ignored
 // when enabled=false. Returns false on failure (logged).
-bool vp_set_mwi_enabled(int acc_id, bool enabled, unsigned expires_if_enabling);
+bool vr_set_mwi_enabled(int acc_id, bool enabled, unsigned expires_if_enabling);
 
 #endif

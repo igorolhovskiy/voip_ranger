@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2024 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
+ * Copyright (C) 2016-2026 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -16,10 +16,10 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA~
  */
 
-#ifndef VOIP_PATROL_CHECK_H
-#define VOIP_PATROL_CHECK_H
+#ifndef VOIP_RANGER_CHECK_H
+#define VOIP_RANGER_CHECK_H
 
-#include "voip_patrol.hh"
+#include "voip_ranger.hh"
 #include <pjsua2.hpp>
 
 using namespace std;

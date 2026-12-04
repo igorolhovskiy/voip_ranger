@@ -2,20 +2,24 @@
 
 ## Building the image
 
-From the workspace root (the directory containing `build_image.sh`):
+From the root of the voip_ranger repository (the build uses the local source tree, so uncommitted changes are included):
 
 ```bash
-./build_image.sh
+docker/build_image.sh                    # -> voip_ranger:latest
+docker/build_image.sh voip_ranger:dev    # custom tag
+DOCKER=podman docker/build_image.sh      # force podman
 ```
 
-This produces a local image tagged `voip_patrol_local`. The build compiles PJSIP and voip_patrol from source inside Docker — it takes several minutes on a cold build.
+The scripts in `docker/` work with Docker and Podman: they use `docker` if it is installed, otherwise `podman` (set `DOCKER=docker` or `DOCKER=podman` to choose). Every `docker` command in this file works unchanged with `podman`; with Podman the image is listed as `localhost/voip_ranger`, and `voip_ranger` still refers to it.
+
+This produces a local image tagged `voip_ranger`. If the `pjproject` submodule is not checked out, the build clones pjsip itself. The build compiles PJSIP and voip_ranger from source inside Docker — it takes several minutes on a cold build.
 
 Verify the build:
 ```bash
-docker run --rm voip_patrol_local /git/voip_patrol/voip_patrol --help
+docker run --rm voip_ranger --help
 ```
 
-The output should show `voip_patrol version: X.Y.Z` and the list of CLI flags.
+The output should show the list of CLI flags. `docker run --rm voip_ranger --version` prints the version.
 
 ## Running a scenario via entry.sh (standard method)
 
@@ -32,24 +36,24 @@ docker run --rm \
   -e PORT=5060 \
   -e LOG_LEVEL=2 \
   -e LOG_LEVEL_FILE=10 \
-  voip_patrol_local
+  voip_ranger
 ```
 
 ### entry.sh environment variables
 
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
-| `XML_CONF` | _(required)_ | Scenario filename **without** `.xml` extension. Loaded from `/xml/${XML_CONF}.xml` |
+| `XML_CONF` | _(required)_ | Scenario filename **without** `.xml` extension. Loaded from `/xml/${XML_CONF}.xml`. If unset or the file is missing, the container exits with code `1` |
 | `RESULT_FILE` | `result.json` | Output filename. Written to `/output/${RESULT_FILE}` |
 | `PORT` | `5060` | SIP listening port. TLS uses `PORT+1` |
-| `LOG_LEVEL` | _(none)_ | Console log verbosity: `0`=errors only, `2`=info, `10`=debug |
-| `LOG_LEVEL_FILE` | _(none)_ | File log verbosity (same scale) |
+| `LOG_LEVEL` | `2` | Console log verbosity: `0`=errors only, `2`=info, `10`=debug |
+| `LOG_LEVEL_FILE` | `2` | File log verbosity (same scale) |
 
-`VP_ENV_*` variables are also passed through to the binary and substituted into scenario XML values:
+`VR_ENV_*` variables are also passed through to the binary and substituted into scenario XML values (the legacy `VP_ENV_` prefix is still recognized for backward compatibility):
 
 ```bash
--e VP_ENV_SIP_USER=alice \
--e VP_ENV_SIP_PASS=secret \
+-e VR_ENV_SIP_USER=alice \
+-e VR_ENV_SIP_PASS=secret \
 ```
 
 ## Volume mounts
@@ -57,26 +61,25 @@ docker run --rm \
 | Host path | Container path | Purpose |
 | --------- | -------------- | ------- |
 | `./xml` | `/xml` | XML scenario files (read-only) |
-| `./output` | `/output` | JSON result + voip_patrol log (write) |
+| `./output` | `/output` | JSON result + voip_ranger log (write) |
 | `./voice_ref_files` | `/voice_ref_files` | WAV files for playback (read-only) |
 
-The output directory must be writable by the process inside the container. On Linux with rootless Podman, add `:z` for SELinux labeling:
+The output directory must be writable by the process inside the container. With Podman on hosts with SELinux enforcing (Fedora, RHEL, CentOS), add `:z` to every mount (the scripts in `docker/` do it automatically when the engine is Podman), otherwise the container cannot read the scenarios or write the results (`Permission denied`, exit code `1`):
 
 ```bash
--v $(pwd)/output:/output:z
+-v $(pwd)/xml:/xml:z -v $(pwd)/output:/output:z
 ```
 
 ## Running the binary directly (bypassing entry.sh)
 
-Use `--entrypoint` to call the binary with custom arguments, useful for quick local tests:
+Arguments given after the image name are passed to the binary as is, and the `entry.sh` environment variables are ignored. Useful for quick local tests and for options `entry.sh` does not handle:
 
 ```bash
 docker run --rm \
   --net=host \
-  --entrypoint /git/voip_patrol/voip_patrol \
   -v $(pwd)/xml:/xml \
   -v $(pwd)/output:/output \
-  voip_patrol_local \
+  voip_ranger \
   --conf /xml/my_scenario.xml \
   --output /output/result.json \
   --log-level-console 2
@@ -88,7 +91,7 @@ docker run --rm \
 | ---- | ----------- |
 | `-c` / `--conf` | Path to XML scenario file |
 | `-o` / `--output` | Path to JSON output file |
-| `-l` / `--log` | Path to voip_patrol log file (separate from pjsua log) |
+| `-l` / `--log` | Path to voip_ranger log file (separate from pjsua log) |
 | `-p` / `--port` | SIP port (default 5070 in binary; entry.sh default is 5060) |
 | `--log-level-console` | Console log level 0–10 |
 | `--log-level-file` | File log level 0–10 |
@@ -133,10 +136,10 @@ The `result_text` field explains why a test failed. `cause_code` is the actual S
 
 ## Exit code handling
 
-The `docker run` exit code is the voip_patrol exit code. Check it with `$?` immediately after the run:
+The `docker run` exit code is the voip_ranger exit code. Check it with `$?` immediately after the run:
 
 ```bash
-docker run ... voip_patrol_local
+docker run ... voip_ranger
 EXIT=$?
 if [ $EXIT -ne 0 ]; then
   echo "Tests failed with exit code $EXIT"
@@ -154,7 +157,7 @@ fi
 
 ## Networking
 
-`--net=host` is needed when voip_patrol talks to a real SIP server on the local network or when the container acts as a SIP server. Without it:
+`--net=host` is needed when voip_ranger talks to a real SIP server on the local network or when the container acts as a SIP server. Without it:
 
 - The container's SIP port is unreachable from outside
 - NAT in the container breaks RTP media negotiation
@@ -164,29 +167,16 @@ In GitHub Actions and GitLab CI, `--net=host` works on Linux runners. For macOS 
 
 ## TLS setup
 
+TLS flags are not exposed through `entry.sh`. For TLS scenarios, pass the arguments to the binary after the image name (`VR_ENV_*` variables still work this way):
+
 ```bash
 docker run --rm \
   --net=host \
   -v $(pwd)/xml:/xml \
   -v $(pwd)/output:/output \
   -v $(pwd)/tls:/tls \
-  -e XML_CONF=tls_scenario \
-  -e PORT=5060 \
-  -e VP_ENV_SIP_PASS=secret \
-  voip_patrol_local \
-  # entry.sh does not pass TLS flags; use --entrypoint for TLS
-```
-
-TLS flags are not exposed through `entry.sh`. For TLS scenarios, run the binary directly with `--entrypoint`:
-
-```bash
-docker run --rm \
-  --net=host \
-  --entrypoint /git/voip_patrol/voip_patrol \
-  -v $(pwd)/xml:/xml \
-  -v $(pwd)/output:/output \
-  -v $(pwd)/tls:/tls \
-  voip_patrol_local \
+  -e VR_ENV_SIP_PASS=secret \
+  voip_ranger \
   --conf /xml/tls_scenario.xml \
   --output /output/result.json \
   --tls-calist /tls/ca_list.pem \

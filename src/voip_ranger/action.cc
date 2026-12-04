@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2024 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
+ * Copyright (C) 2016-2026 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -16,7 +16,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA~
  */
 
-#include "voip_patrol.hh"
+#include "voip_ranger.hh"
 #include "action.hh"
 #include "util.hh"
 #include "string.h"
@@ -84,6 +84,11 @@ bool safe_string_starts_with(const std::string& str, const std::string& prefix) 
 		return false;
 	}
 	return str.substr(0, prefix.length()) == prefix;
+}
+
+bool is_env_ref(const std::string& val) {
+	return safe_string_starts_with(val, "VR_ENV_")
+		|| safe_string_starts_with(val, "VP_ENV_");
 }
 
 // Input sanitization for string parameters - remove control characters
@@ -194,7 +199,7 @@ namespace {
 
 	TransportId select_transport_id(const Config *config, const string &transport, const string &target_uri) {
 		string transport_lc = transport;
-		vp::tolower(transport_lc);
+		vr::tolower(transport_lc);
 		bool target_is_v6 = uri_has_ipv6_host(target_uri);
 
 		if (transport_lc == "udp6") return config->transport_id_udp6;
@@ -211,7 +216,7 @@ namespace {
 
 	bool is_ipv6_transport(const string &transport) {
       	string transport_lc = transport;
-      	vp::tolower(transport_lc);
+      	vr::tolower(transport_lc);
       	return transport_lc == "udp6" || transport_lc == "tcp6" ||
                transport_lc == "tls6" || transport_lc == "sips6";
     }
@@ -283,7 +288,7 @@ bool Action::set_param(ActionParam &param, const char *val) {
 	LOG(logINFO) <<__FUNCTION__<< " param name:" << param.name << " val:" << val;
 
 	// Safe string comparison with length validation
-	if (strlen(val) >= 7 && strncmp(val,"VP_ENV_",7) == 0) {
+	if (is_env_ref(val)) {
 		LOG(logINFO) << __FUNCTION__ << ": " << param.name << " " << val << " substitution override:" << get_env(val);
 
 		subst = true;
@@ -638,7 +643,7 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 		LOG(logERROR) << __FUNCTION__ << " missing action parameter" ;
 		return;
 	}
-	vp::tolower(transport);
+	vr::tolower(transport);
 	string transport_param = normalize_transport_param(transport);
 
 	if (account_name.empty()) {
@@ -789,13 +794,13 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	acc_cfg.sipConfig.authCreds.push_back(AuthCredInfo("digest", realm, auth_username, 0, password));
 	acc_cfg.natConfig.contactRewriteUse = rewrite_contact;
 
-	acc_cfg.sipConfig.contactUriParams = ";vp_acc=" + account_name;
+	acc_cfg.sipConfig.contactUriParams = ";vr_acc=" + account_name;
 	if (!contact_params.empty()) {
 		acc_cfg.sipConfig.contactUriParams += ";" + contact_params;
 	}
 
 	// SRTP for incoming calls
-	vp::tolower(srtp);
+	vr::tolower(srtp);
 	if (srtp.find("dtls") != std::string::npos) {
 		acc_cfg.mediaConfig.srtpUse = PJMEDIA_SRTP_OPTIONAL;
 		acc_cfg.mediaConfig.srtpOpt.keyings.push_back(PJMEDIA_SRTP_KEYING_DTLS_SRTP);
@@ -815,7 +820,7 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	}
 
 	// PRACK (100rel) support
-	vp::tolower(prack_support);
+	vr::tolower(prack_support);
 	if (prack_support == "force") {
 		LOG(logINFO) << __FUNCTION__ << " Forcing 100rel";
 
@@ -960,10 +965,10 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 	filter_accountname(&account_name);
 
 	// REFER policy: stored on the account, copied onto each call's Test in
-	// onIncomingCall(), resolved per-dialog in mod_voip_patrol.
+	// onIncomingCall(), resolved per-dialog in mod_voip_ranger.
 	validate_refer_policy(__FUNCTION__, process_transfers, refer_reply_code, refer_notify_status);
 
-	vp::tolower(transport);
+	vr::tolower(transport);
 	string transport_param = normalize_transport_param(transport);
 
 	std::transform(expected_codec.begin(), expected_codec.end(), expected_codec.begin(), ::tolower);
@@ -1015,7 +1020,7 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		}
 
 		// SRTP
-		vp::tolower(srtp);
+		vr::tolower(srtp);
 		if (srtp.find("dtls") != std::string::npos) {
 			acc_cfg.mediaConfig.srtpOpt.keyings.push_back(PJMEDIA_SRTP_KEYING_DTLS_SRTP);
 			acc_cfg.mediaConfig.srtpUse = PJMEDIA_SRTP_OPTIONAL;
@@ -1035,7 +1040,7 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		}
 
 		// PRACK (100rel) support
-		vp::tolower(prack_support);
+		vr::tolower(prack_support);
 		if (prack_support == "force") {
 			LOG(logINFO) << __FUNCTION__ << " Forcing 100rel";
 
@@ -1229,7 +1234,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		return;
 	}
 
-	// REFER policy: stored per-Test below, resolved per-dialog in mod_voip_patrol.
+	// REFER policy: stored per-Test below, resolved per-dialog in mod_voip_ranger.
 	validate_refer_policy(__FUNCTION__, process_transfers, refer_reply_code, refer_notify_status);
 
 	// Total task count should be updated as well in a case of multiple calls
@@ -1239,7 +1244,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		LOG(logINFO) << __FUNCTION__ << " Increasing task counter to " << config->total_tasks_count << " due to multiple calls";
 	}
 
-	vp::tolower(transport);
+	vr::tolower(transport);
 	string transport_param = normalize_transport_param(transport);
 
 	std::transform(expected_codec.begin(), expected_codec.end(), expected_codec.begin(), ::tolower);
@@ -1363,7 +1368,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		}
 
 		// SRTP
-		vp::tolower(srtp);
+		vr::tolower(srtp);
 		if (srtp.find("dtls") != std::string::npos) {
 			acc_cfg.mediaConfig.srtpOpt.keyings.push_back(PJMEDIA_SRTP_KEYING_DTLS_SRTP);
 			acc_cfg.mediaConfig.srtpUse = PJMEDIA_SRTP_OPTIONAL;
@@ -1383,7 +1388,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		}
 
 		// PRACK (100rel) support
-		vp::tolower(prack_support);
+		vr::tolower(prack_support);
 		if (prack_support == "force") {
 			LOG(logINFO) << __FUNCTION__ << " Forcing 100rel";
 
@@ -1414,7 +1419,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		test->wait_state = wait_until;
 
 		if (test->wait_state != INV_STATE_NULL) {
-			test->state = VPT_RUN_WAIT;
+			test->state = VPR_RUN_WAIT;
 		}
 
 		test->expected_duration = expected_duration;
@@ -1456,7 +1461,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 
 		TestCall *call = new TestCall(acc);
 
-		// vp_on_rx_request iterates config->calls on the PJSIP worker thread
+		// vr_on_rx_request iterates config->calls on the PJSIP worker thread
 		// under checking_calls; guard every mutation of the vector with it.
 		config->checking_calls.lock();
 		config->calls.push_back(call);
@@ -1609,7 +1614,7 @@ void Action::do_message(const vector<ActionParam> &params, const vector<ActionCh
 	string account_uri = from;
 	string target_uri = to_uri;
 
-	vp::tolower(transport);
+	vr::tolower(transport);
 	string transport_param = normalize_transport_param(transport);
 
 	if (transport_param != "udp") {
@@ -1696,7 +1701,7 @@ void Action::do_accept_message(const vector<ActionParam> &params, const vector<A
 		config->total_tasks_count += 100;
 		return;
 	}
-	vp::tolower(transport);
+	vr::tolower(transport);
 	string transport_param = normalize_transport_param(transport);
 
 	TestAccount *acc = config->findAccount(account_name);
@@ -1984,7 +1989,7 @@ void Action::do_subscribe(const vector<ActionParam> &params, const vector<Action
 		} catch (pj::Error &) {
 			// cosmetic only (JSON "to" field); ignore failures
 		}
-		if (!vp_set_mwi_enabled(caller_acc->getId(), true, (unsigned)(expires > 0 ? expires : 0))) {
+		if (!vr_set_mwi_enabled(caller_acc->getId(), true, (unsigned)(expires > 0 ? expires : 0))) {
 			test->reason = "enabling MWI failed";
 			test->update_result();
 			return;
@@ -2193,7 +2198,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 		for (auto & account : config->accounts) {
 			AccountInfo acc_inf = account->getInfo();
 
-			if (account->test && account->test->state == VPT_DONE) {
+			if (account->test && account->test->state == VPR_DONE) {
 				delete account->test;
 				account->test = NULL;
 			} else if (account->test) {
@@ -2208,7 +2213,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 				tests_running += 1;
 			}
 			// event="message-summary" subscribe test pending (see TestAccount::onMwiInfo).
-			if (account->mwi_test && account->mwi_test->state != VPT_DONE) {
+			if (account->mwi_test && account->mwi_test->state != VPR_DONE) {
 				tests_running += 1;
 			}
 		}
@@ -2217,7 +2222,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 		// Without this, wait complete="true" doesn't actually wait for a subscribe to
 		// resolve - it only appeared to work when the SUBSCRIBE failed/resolved fast.
 		for (auto &buddy : config->subscriptions) {
-			if (buddy->test && buddy->test->state != VPT_DONE) {
+			if (buddy->test && buddy->test->state != VPR_DONE) {
 				tests_running += 1;
 			}
 		}
@@ -2238,7 +2243,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 		config->new_calls_lock.unlock();
 
 		for (auto & call : config->calls) {
-			if (call->test && call->test->state == VPT_DONE) {
+			if (call->test && call->test->state == VPR_DONE) {
 				//CallInfo ci = call->getInfo();
 				//if (ci.state == PJSIP_INV_STATE_DISCONNECTED)
 				//LOG(logINFO) << "delete call test["<<call->test<<"] = " << config->removeCall(call);
@@ -2373,8 +2378,8 @@ void Action::do_wait(const vector<ActionParam> &params) {
 				}
 
 				// Count this call as a running test if complete_all is set or the test
-				// is explicitly waiting (VPT_RUN_WAIT) — both block loop exit.
-				if (complete_all || call->test->state == VPT_RUN_WAIT) {
+				// is explicitly waiting (VPR_RUN_WAIT) — both block loop exit.
+				if (complete_all || call->test->state == VPR_RUN_WAIT) {
 					tests_running += 1;
 				}
 			}

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2024 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
+ * Copyright (C) 2016-2026 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -16,7 +16,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA~
  */
 
-#include "voip_patrol.hh"
+#include "voip_ranger.hh"
 #include "check.hh"
 #include "pj_util.hpp"
 #include <pjsua-lib/pjsua.h>
@@ -24,50 +24,50 @@
 #include <map>
 #include <mutex>
 
-#define THIS_FILE "mod_voip_patrol.cc"
+#define THIS_FILE "mod_voip_ranger.cc"
 
 // The module is always registered; each behaviour is opt-in, so registration
 // alone does not change stock behaviour. The per-call REFER policy lives on
-// each Test and is resolved here by SIP Call-ID via vp_config.
-static bool vp_rewrite_ack = false;
-static Config *vp_config = nullptr;
+// each Test and is resolved here by SIP Call-ID via vr_config.
+static bool vr_rewrite_ack = false;
+static Config *vr_config = nullptr;
 
 // Last handled REFER CSeq per Call-ID. Our hook runs before the transaction
 // layer, so retransmissions would otherwise re-run checks and re-send NOTIFYs.
-static std::map<std::string, int> vp_refer_seen;
-static std::mutex vp_refer_seen_mutex;
+static std::map<std::string, int> vr_refer_seen;
+static std::mutex vr_refer_seen_mutex;
 
-void vp_set_rewrite_ack(bool enabled) {
-	vp_rewrite_ack = enabled;
+void vr_set_rewrite_ack(bool enabled) {
+	vr_rewrite_ack = enabled;
 }
 
-void vp_set_config(Config *cfg) {
-	vp_config = cfg;
+void vr_set_config(Config *cfg) {
+	vr_config = cfg;
 }
 
-void vp_clear_refer_seen(const std::string &call_id) {
+void vr_clear_refer_seen(const std::string &call_id) {
 	if (call_id.empty()) {
 		return;
 	}
-	std::lock_guard<std::mutex> lock(vp_refer_seen_mutex);
-	vp_refer_seen.erase(call_id);
+	std::lock_guard<std::mutex> lock(vr_refer_seen_mutex);
+	vr_refer_seen.erase(call_id);
 }
 
 // Policy snapshot copied by value under config->checking_calls. Never retain
 // the matched Test* beyond the lock: it can be deleted from another thread.
-struct vp_refer_policy {
+struct vr_refer_policy {
 	bool found {false};
 	bool process_transfers {true};
 	int reply_code {202};
 	int notify_status {200};
-	bool call_ended {false}; // disconnecting: drop REFER, do not re-seed vp_refer_seen
+	bool call_ended {false}; // disconnecting: drop REFER, do not re-seed vr_refer_seen
 };
 
 // Match the REFER to the active TestCall by Call-ID, optionally run the
 // method="REFER" checks, and copy the call's REFER policy out.
-static vp_refer_policy vp_get_refer_policy(pjsip_rx_data *rdata, const std::string &call_id, bool run_checks) {
-	vp_refer_policy pol;
-	if (!vp_config) {
+static vr_refer_policy vr_get_refer_policy(pjsip_rx_data *rdata, const std::string &call_id, bool run_checks) {
+	vr_refer_policy pol;
+	if (!vr_config) {
 		return pol;
 	}
 
@@ -76,8 +76,8 @@ static vp_refer_policy vp_get_refer_policy(pjsip_rx_data *rdata, const std::stri
 		message.append(rdata->msg_info.msg_buf, rdata->msg_info.len);
 	}
 
-	std::lock_guard<std::mutex> lock(vp_config->checking_calls);
-	for (TestCall *call : vp_config->calls) {
+	std::lock_guard<std::mutex> lock(vr_config->checking_calls);
+	for (TestCall *call : vr_config->calls) {
 		if (!call || !call->test) {
 			continue;
 		}
@@ -85,7 +85,7 @@ static vp_refer_policy vp_get_refer_policy(pjsip_rx_data *rdata, const std::stri
 			continue;
 		}
 		// Call already tearing down: ignore late REFER (retransmit after
-		// vp_clear_refer_seen) so checks/NOTIFYs are not applied twice.
+		// vr_clear_refer_seen) so checks/NOTIFYs are not applied twice.
 		if (call->is_disconnecting()) {
 			LOG(logINFO) << __FUNCTION__ << ": call_id=" << call_id
 			             << " is disconnecting, ignoring REFER";
@@ -111,7 +111,7 @@ static vp_refer_policy vp_get_refer_policy(pjsip_rx_data *rdata, const std::stri
 }
 
 // RFC 4488: "Refer-Sub: false" asks for no implicit subscription (no NOTIFYs).
-static bool vp_refer_sub_false(pjsip_msg *msg) {
+static bool vr_refer_sub_false(pjsip_msg *msg) {
 	const pj_str_t REFER_SUB = { (char *)"Refer-Sub", 9 };
 	pjsip_generic_string_hdr *hdr = (pjsip_generic_string_hdr *)
 		pjsip_msg_find_hdr_by_name(msg, &REFER_SUB, NULL);
@@ -123,7 +123,7 @@ static bool vp_refer_sub_false(pjsip_msg *msg) {
 
 // NOTIFY sequence for an intercepted REFER accepted with 2xx: sipfrag
 // "100 Trying" (active), then the configured final status (terminated).
-static void vp_send_refer_notify_sequence(pjsip_rx_data *rdata, int notify_status) {
+static void vr_send_refer_notify_sequence(pjsip_rx_data *rdata, int notify_status) {
 	pjsip_cid_hdr *cid = rdata->msg_info.cid;
 	pjsip_to_hdr *to_hdr = rdata->msg_info.to;
 	pjsip_from_hdr *from_hdr = rdata->msg_info.from;
@@ -207,7 +207,7 @@ static void vp_send_refer_notify_sequence(pjsip_rx_data *rdata, int notify_statu
 	pjsip_dlg_dec_lock(dlg);
 }
 
-pj_bool_t vp_on_rx_request(pjsip_rx_data *rdata) {
+pj_bool_t vr_on_rx_request(pjsip_rx_data *rdata) {
 	pjsip_msg *msg = rdata->msg_info.msg;
 	const pj_str_t REFER_METHOD = { (char *)"REFER", 5 };
 
@@ -226,14 +226,14 @@ pj_bool_t vp_on_rx_request(pjsip_rx_data *rdata) {
 
 	bool retransmission = false;
 	{
-		std::lock_guard<std::mutex> lock(vp_refer_seen_mutex);
-		auto it = vp_refer_seen.find(call_id);
-		retransmission = (it != vp_refer_seen.end() && it->second == cseq);
+		std::lock_guard<std::mutex> lock(vr_refer_seen_mutex);
+		auto it = vr_refer_seen.find(call_id);
+		retransmission = (it != vr_refer_seen.end() && it->second == cseq);
 	}
 
 	// Checks run in both transfer modes, before the intercept decision.
 	// Retransmissions skip checks but still need the policy to re-reply.
-	vp_refer_policy pol = vp_get_refer_policy(rdata, call_id, !retransmission);
+	vr_refer_policy pol = vr_get_refer_policy(rdata, call_id, !retransmission);
 
 	if (!pol.found) {
 		// ERROR: a correlation miss on process_transfers=false silently does
@@ -244,8 +244,8 @@ pj_bool_t vp_on_rx_request(pjsip_rx_data *rdata) {
 	}
 
 	if (!retransmission && !pol.call_ended) {
-		std::lock_guard<std::mutex> lock(vp_refer_seen_mutex);
-		vp_refer_seen[call_id] = cseq;
+		std::lock_guard<std::mutex> lock(vr_refer_seen_mutex);
+		vr_refer_seen[call_id] = cseq;
 	}
 
 	// process_transfers=true (default): let pjsua execute the transfer.
@@ -254,7 +254,7 @@ pj_bool_t vp_on_rx_request(pjsip_rx_data *rdata) {
 	}
 
 	// Consuming the REFER hides it from the pjsua trace; log it first.
-	PJ_LOG(3, (THIS_FILE, "voip_patrol intercepting REFER (%d bytes):\n"
+	PJ_LOG(3, (THIS_FILE, "voip_ranger intercepting REFER (%d bytes):\n"
 	                      "%.*s",
 	           (int)rdata->msg_info.len,
 	           (int)rdata->msg_info.len, rdata->msg_info.msg_buf));
@@ -280,17 +280,17 @@ pj_bool_t vp_on_rx_request(pjsip_rx_data *rdata) {
 	} else if (pol.notify_status == 0) {
 		LOG(logINFO) << __FUNCTION__ << ": refer_notify_status=0, NOTIFY "
 		                                "sequence deliberately not sent";
-	} else if (vp_refer_sub_false(msg)) {
+	} else if (vr_refer_sub_false(msg)) {
 		LOG(logINFO) << __FUNCTION__
 		             << ": Refer-Sub: false (RFC 4488), NOTIFY sequence skipped";
 	} else {
-		vp_send_refer_notify_sequence(rdata, pol.notify_status);
+		vr_send_refer_notify_sequence(rdata, pol.notify_status);
 	}
 
 	return PJ_TRUE; // consume so pjsua does not follow the transfer
 }
 
-pj_status_t vp_on_tx_msg(pjsip_tx_data *tdata) {
+pj_status_t vr_on_tx_msg(pjsip_tx_data *tdata) {
 	/* Important note:
 	 *  tp_info field is only valid after outgoing messages has passed
 	 *  transport layer. So don't try to access tp_info when the module
@@ -298,7 +298,7 @@ pj_status_t vp_on_tx_msg(pjsip_tx_data *tdata) {
 	 */
 
 	// Legacy ACK transport-param stripping is opt-in via rewrite_ack_transport.
-	if (!vp_rewrite_ack) {
+	if (!vr_rewrite_ack) {
 		return PJ_SUCCESS;
 	}
 
@@ -355,10 +355,10 @@ pj_status_t vp_on_tx_msg(pjsip_tx_data *tdata) {
 	return PJ_SUCCESS;
 }
 
-// SIP message trace at logDEBUG. Runs in mod_vp_msg_logger, which has a lower
-// priority than mod_voip_patrol: it sees RX first (raw packet) and TX last
+// SIP message trace at logDEBUG. Runs in mod_vr_msg_logger, which has a lower
+// priority than mod_voip_ranger: it sees RX first (raw packet) and TX last
 // (after transport encoding and any ACK rewrite), so the bytes are on-wire.
-pj_bool_t vp_on_rx_msg_log(pjsip_rx_data *rdata) {
+pj_bool_t vr_on_rx_msg_log(pjsip_rx_data *rdata) {
 	LOG(logDEBUG) << "RX " << rdata->msg_info.len << " bytes "
 	              << pjsip_rx_data_get_info(rdata) << " from "
 	              << (rdata->tp_info.transport ? rdata->tp_info.transport->type_name : "?")
@@ -368,7 +368,7 @@ pj_bool_t vp_on_rx_msg_log(pjsip_rx_data *rdata) {
 	return PJ_FALSE; // observe only
 }
 
-pj_status_t vp_on_tx_msg_log(pjsip_tx_data *tdata) {
+pj_status_t vr_on_tx_msg_log(pjsip_tx_data *tdata) {
 	const pj_ssize_t len = tdata->buf.cur - tdata->buf.start;
 	LOG(logDEBUG) << "TX " << len << " bytes "
 	              << pjsip_tx_data_get_info(tdata) << " to "

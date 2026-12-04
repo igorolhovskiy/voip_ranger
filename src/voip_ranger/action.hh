@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2024 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
+ * Copyright (C) 2016-2026 Julien Chavanton <jchavanton@gmail.com>, Ihor Olkhovskyi <ihor@provoip.org>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -16,10 +16,10 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA~
  */
 
-#ifndef VOIP_PATROL_ACTION_H
-#define VOIP_PATROL_ACTION_H
+#ifndef VOIP_RANGER_ACTION_H
+#define VOIP_RANGER_ACTION_H
 
-#include "voip_patrol.hh"
+#include "voip_ranger.hh"
 #include "check.hh"
 #include <pjsua2.hpp>
 #include <stdexcept>
@@ -52,6 +52,10 @@ float safe_atof(const char* str, float default_value = 0.0f);
 
 // Safe string operations with bounds checking
 bool safe_string_starts_with(const std::string& str, const std::string& prefix);
+// Returns true if `val` is an environment-variable reference, i.e. it begins with
+// a recognized marker prefix. "VR_ENV_" is the current prefix; "VP_ENV_" is kept
+// for backward compatibility. The full string (prefix included) is the env name.
+bool is_env_ref(const std::string& val);
 std::string sanitize_string_param(const std::string& input, size_t max_length = 512);
 
 class Action {
