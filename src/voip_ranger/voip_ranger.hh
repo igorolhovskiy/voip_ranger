@@ -25,6 +25,7 @@
 #include <memory>
 #include <vector>
 #include <mutex>
+#include <map>
 #include <pj/file_access.h>
 #include "ezxml/ezxml.h"
 #include <sstream>
@@ -176,8 +177,14 @@ class VoipRangerEndpoint : public Endpoint {
 		void setCodecs(string &list, int priority);
 		// Override for PJSUA endpoint for correct hangups
 		virtual void onTimer(const OnTimerParam &prm) override;
+		// Records the negotiated TLS version/cipher of each SIP TLS connection
+		// (keyed by pjsip_transport*) so results can report them.
+		virtual void onTransportState(const OnTransportStateParam &prm) override;
+		bool getTlsInfo(void *transport, std::string &version, std::string &cipher);
 	private:
 		void onSelectAccount(OnSelectAccountParam &param);
+		std::mutex tls_info_lock;
+		std::map<void *, std::pair<std::string, std::string>> tls_info;
 };
 
 typedef struct turn_config {
@@ -235,7 +242,22 @@ class Config {
 			string certificate;
 			int verify_server;
 			int verify_client;
+			// --tls-ciphers / --tls-version; empty / 0 = not set (PJSIP defaults)
+			std::vector<int> ciphers;
+			unsigned proto {0};
 		} tls_cfg;
+		// TLS settings that the default TLS/TLS6 transports were created with
+		// (proto is the effective bitmask, never 0).
+		unsigned tls_default_proto() const;
+		// Transport templates for extra per-action TLS listeners (port 0).
+		TransportConfig tls_tcfg4;
+		TransportConfig tls_tcfg6;
+		// Returns the TLS transport for (ciphers, proto, v6): the default one when
+		// the pair equals the default settings, otherwise a cached or newly
+		// created extra listener. -1 on failure.
+		TransportId getTlsTransport(const std::vector<int> &ciphers, unsigned proto, bool v6);
+		std::mutex tls_transports_lock;
+		std::map<std::string, TransportId> tls_transports;
 		struct {
 			string public_address{};
 			string bound_address{};
@@ -274,9 +296,9 @@ string make_indexed_recording (const string &base, int index);
 const char play_silence[] = "silence";
 
 typedef enum test_run_state {
-	VPR_RUN,              // test is running
-	VPR_RUN_WAIT,         // test is running and will block execution when command wait is used
-	VPR_DONE              // test is completed
+	VPT_RUN,              // test is running
+	VPT_RUN_WAIT,         // test is running and will block execution when command wait is used
+	VPT_DONE              // test is completed
 } test_state_t;
 
 class Test {
@@ -338,7 +360,7 @@ class Test {
 		std::string expected_dtmf {};
 		std::string cancel_behavoir {""};
 		call_state_t wait_state {INV_STATE_NULL};
-		test_state_t state {VPR_RUN};
+		test_state_t state {VPT_RUN};
 		int call_id {0};
 		std::string recording {""};
 		bool record_early {false};
@@ -355,6 +377,11 @@ class Test {
 		std::vector<DtmfSequenceItem> dtmf_sequence;
 		int dtmf_seq_index {0};
 		std::string srtp;
+		// Negotiated security parameters, reported only when known.
+		std::string tls_version;
+		std::string tls_cipher;
+		std::string srtp_crypto;
+		void *sip_transport {nullptr};
 		int call_count {-1};
 		bool rtp_stats_ready{false};
 		bool queued {false};
@@ -425,6 +452,13 @@ class TestAccount : public Account {
 		std::string expected_dtmf {};
 		std::string timer;
 		std::string srtp;
+		// Resolved TLS / SRTP crypto settings the account was configured with
+		// (sec_opts_set is false for accounts created without them, which then
+		// use the command-line/default values).
+		bool sec_opts_set {false};
+		std::vector<int> tls_ciphers;
+		unsigned tls_proto {0};
+		std::vector<std::string> srtp_crypto;
 		std::string cancel_behavoir {""};
 		std::string account_name {""};
 		call_state_t wait_state;

@@ -19,6 +19,7 @@
 #include "voip_ranger.hh"
 #include "action.hh"
 #include "util.hh"
+#include "tls_opts.hh"
 #include "string.h"
 #include <pjsua2/presence.hpp>
 #include <pjsua-lib/pjsua.h>
@@ -221,6 +222,143 @@ namespace {
                transport_lc == "tls6" || transport_lc == "sips6";
     }
 
+	bool is_tls_transport(string transport) {
+		vr::tolower(transport);
+		return transport == "tls" || transport == "tls6" || transport == "sips" || transport == "sips6";
+	}
+
+	// Per-action TLS / SRTP crypto settings (tls_ciphers, tls_version,
+	// srtp_crypto). Each TLS setting is resolved on its own: the action
+	// attribute, else the command-line option, else the PJSIP default.
+	struct SecOpts {
+		bool ciphers_given {false};
+		bool version_given {false};
+		bool srtp_crypto_given {false};
+		std::vector<int> tls_ciphers;          // resolved
+		unsigned tls_proto {0};                // resolved, never 0
+		std::vector<std::string> srtp_crypto;  // as given; empty = all suites
+		bool tls_given() const { return ciphers_given || version_given; }
+	};
+
+	// Validates the attributes. Returns false (err set) on an invalid value;
+	// the caller must then FAIL the action.
+	bool parse_sec_opts(const string &ctx, const Config *config, const string &transport, const string &srtp,
+	                    const string &tls_ciphers, const string &tls_version, const string &srtp_crypto,
+	                    SecOpts &o, string &err) {
+		o.tls_ciphers = config->tls_cfg.ciphers;
+		o.tls_proto = config->tls_default_proto();
+
+		if (!tls_ciphers.empty() || !tls_version.empty()) {
+			if (!is_tls_transport(transport)) {
+				LOG(logWARNING) << ctx << ": tls_ciphers/tls_version ignored, transport is not tls/tls6/sips/sips6 [" << transport << "]";
+			} else {
+				if (!tls_ciphers.empty()) {
+					if (!vr_parse_tls_ciphers(tls_ciphers, o.tls_ciphers, err)) {
+						err = "tls_ciphers: " + err;
+						return false;
+					}
+					o.ciphers_given = true;
+				}
+				if (!tls_version.empty()) {
+					if (!vr_parse_tls_version(tls_version, o.tls_proto, err)) {
+						err = "tls_version: " + err;
+						return false;
+					}
+					o.version_given = true;
+				}
+				LOG(logINFO) << ctx << ": TLS ciphers[" << vr_tls_cipher_names(o.tls_ciphers)
+				             << "] versions[" << vr_tls_proto_str(o.tls_proto) << "]";
+				vr_tls_warn_combination(ctx, o.tls_ciphers, o.tls_proto);
+			}
+		}
+
+		if (!srtp_crypto.empty()) {
+			if (!vr_parse_srtp_crypto(srtp_crypto, o.srtp_crypto, err)) {
+				err = "srtp_crypto: " + err;
+				return false;
+			}
+			o.srtp_crypto_given = true;
+			string srtp_lc = srtp;
+			vr::tolower(srtp_lc);
+			bool sdes = srtp_lc.find("sdes") != string::npos;
+			bool dtls = srtp_lc.find("dtls") != string::npos;
+			if (!sdes && !dtls) {
+				LOG(logWARNING) << ctx << ": srtp_crypto has no effect without sdes or dtls in srtp [" << srtp << "]";
+			}
+			if (dtls && !vr_srtp_crypto_has_dtls_profile(o.srtp_crypto)) {
+				LOG(logWARNING) << ctx << ": DTLS-SRTP cannot be negotiated with srtp_crypto [" << srtp_crypto
+				                << "]: none of the suites has a DTLS-SRTP profile (AES_CM_128_HMAC_SHA1_80/32, AEAD_AES_128_GCM, AEAD_AES_256_GCM)";
+			}
+		}
+		return true;
+	}
+
+	// Maps a default TLS transport to the one matching the action's TLS
+	// settings; non-TLS transports and actions without TLS settings pass through.
+	TransportId select_sec_transport(Config *config, TransportId id, const SecOpts &o) {
+		if (id == -1 || !o.tls_given()) return id;
+		if (id != config->transport_id_tls && id != config->transport_id_tls6) return id;
+		return config->getTlsTransport(o.tls_ciphers, o.tls_proto, id == config->transport_id_tls6);
+	}
+
+	void apply_srtp_crypto(const string &ctx, AccountConfig &acc_cfg, const SecOpts &o) {
+		if (!o.srtp_crypto_given) return;
+		acc_cfg.mediaConfig.srtpOpt.cryptos.clear();
+		string names;
+		for (const auto &name : o.srtp_crypto) {
+			SrtpCrypto c;
+			c.name = name;
+			c.flags = 0;
+			acc_cfg.mediaConfig.srtpOpt.cryptos.push_back(c);
+			names += (names.empty() ? "" : ",") + name;
+		}
+		LOG(logINFO) << ctx << " SRTP crypto suites: " << names;
+	}
+
+	void store_sec_opts(TestAccount *acc, const SecOpts &o) {
+		acc->sec_opts_set = true;
+		acc->tls_ciphers = o.tls_ciphers;
+		acc->tls_proto = o.tls_proto;
+		acc->srtp_crypto = o.srtp_crypto;
+	}
+
+	// The action reuses an existing account whose settings win: warn about
+	// any given value that differs from them.
+	void warn_reused_account(const string &ctx, const Config *config, const TestAccount *acc, const SecOpts &o) {
+		std::vector<int> ciphers = acc->sec_opts_set ? acc->tls_ciphers : config->tls_cfg.ciphers;
+		unsigned proto = acc->sec_opts_set ? acc->tls_proto : config->tls_default_proto();
+		std::vector<std::string> cryptos;
+		if (acc->sec_opts_set) cryptos = acc->srtp_crypto;
+
+		if (o.ciphers_given && o.tls_ciphers != ciphers) {
+			LOG(logWARNING) << ctx << ": tls_ciphers ignored, the existing account [" << acc->account_name
+			                << "] keeps ciphers[" << vr_tls_cipher_names(ciphers) << "]";
+		}
+		if (o.version_given && o.tls_proto != proto) {
+			LOG(logWARNING) << ctx << ": tls_version ignored, the existing account [" << acc->account_name
+			                << "] keeps versions[" << vr_tls_proto_str(proto) << "]";
+		}
+		if (o.srtp_crypto_given && o.srtp_crypto != cryptos) {
+			string names;
+			for (const auto &n : cryptos) names += (names.empty() ? "" : ",") + n;
+			LOG(logWARNING) << ctx << ": srtp_crypto ignored, the existing account [" << acc->account_name
+			                << "] keeps srtp_crypto[" << (names.empty() ? "default" : names) << "]";
+		}
+	}
+
+	// Report an action that cannot run as a FAILed test.
+	void fail_action(Config *config, const string &type, const string &label,
+	                 const string &from, const string &to, const string &reason) {
+		LOG(logERROR) << type << ": " << reason;
+		Test *test = new Test(config, type);
+		test->label = label;
+		test->local_user = from;
+		test->remote_user = to;
+		test->result_cause_code = 0;
+		test->reason = reason;
+		test->update_result();
+	}
+
 	void apply_ipv6_account_config(AccountConfig &acc_cfg, const Config *config, const string &target_uri, const string &transport = "") {
 		bool explicit_ipv6_transport = is_ipv6_transport(transport);
 		bool ipv6_target = uri_has_ipv6_host(target_uri);
@@ -361,6 +499,9 @@ void Action::init_actions_params() {
 	do_call_params.push_back(ActionParam("rtp_stats", false, APType::apt_bool));
 	do_call_params.push_back(ActionParam("late_start", false, APType::apt_bool));
 	do_call_params.push_back(ActionParam("srtp", false, APType::apt_string));
+	do_call_params.push_back(ActionParam("srtp_crypto", false, APType::apt_string));
+	do_call_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
+	do_call_params.push_back(ActionParam("tls_version", false, APType::apt_string));
 	do_call_params.push_back(ActionParam("force_contact", false, APType::apt_string));
 	do_call_params.push_back(ActionParam("hangup", false, APType::apt_integer));
 	do_call_params.push_back(ActionParam("early_cancel", false, APType::apt_integer));
@@ -395,6 +536,9 @@ void Action::init_actions_params() {
 	do_register_params.push_back(ActionParam("reg_id", false, APType::apt_string));
 	do_register_params.push_back(ActionParam("instance_id", false, APType::apt_string));
 	do_register_params.push_back(ActionParam("srtp", false, APType::apt_string));
+	do_register_params.push_back(ActionParam("srtp_crypto", false, APType::apt_string));
+	do_register_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
+	do_register_params.push_back(ActionParam("tls_version", false, APType::apt_string));
 	do_register_params.push_back(ActionParam("rewrite_contact", true, APType::apt_bool));
 	do_register_params.push_back(ActionParam("disable_turn", false, APType::apt_bool));
 	do_register_params.push_back(ActionParam("contact_uri_params", false, APType::apt_string));
@@ -420,6 +564,9 @@ void Action::init_actions_params() {
 	do_accept_params.push_back(ActionParam("rtp_stats", false, APType::apt_bool));
 	do_accept_params.push_back(ActionParam("late_start", false, APType::apt_bool));
 	do_accept_params.push_back(ActionParam("srtp", false, APType::apt_string));
+	do_accept_params.push_back(ActionParam("srtp_crypto", false, APType::apt_string));
+	do_accept_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
+	do_accept_params.push_back(ActionParam("tls_version", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("force_contact", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("play", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("record", false, APType::apt_string));
@@ -463,12 +610,16 @@ void Action::init_actions_params() {
 	do_message_params.push_back(ActionParam("username", true, APType::apt_string));
 	do_message_params.push_back(ActionParam("password", true, APType::apt_string));
 	do_message_params.push_back(ActionParam("transport", false, APType::apt_string));
+	do_message_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
+	do_message_params.push_back(ActionParam("tls_version", false, APType::apt_string));
 	do_message_params.push_back(ActionParam("realm", false, APType::apt_string));
 	do_message_params.push_back(ActionParam("label", true, APType::apt_string));
 	do_message_params.push_back(ActionParam("expected_cause_code", false, APType::apt_integer));
 	// do_accept_message
 	do_accept_message_params.push_back(ActionParam("account", false, APType::apt_string));
 	do_accept_message_params.push_back(ActionParam("transport", false, APType::apt_string));
+	do_accept_message_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
+	do_accept_message_params.push_back(ActionParam("tls_version", false, APType::apt_string));
 	do_accept_message_params.push_back(ActionParam("label", false, APType::apt_string));
 	do_accept_message_params.push_back(ActionParam("message_count", false, APType::apt_integer));
 	// do_bxfer
@@ -610,6 +761,9 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	string reg_id {};
 	string instance_id {};
 	string srtp {};
+	string srtp_crypto {};
+	string tls_ciphers {};
+	string tls_version {};
 	string contact_params {};
 	string prack_support {"none"};
 	int expected_cause_code {200};
@@ -634,6 +788,9 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 		else if (param.name.compare("rewrite_contact") == 0) rewrite_contact = param.b_val;
 		else if (param.name.compare("expected_cause_code") == 0) expected_cause_code = param.i_val;
 		else if (param.name.compare("srtp") == 0 && param.s_val.length() > 0) srtp = param.s_val;
+		else if (param.name.compare("srtp_crypto") == 0) srtp_crypto = param.s_val;
+		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
+		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
 		else if (param.name.compare("disable_turn") == 0) disable_turn = param.b_val;
 		else if (param.name.compare("contact_uri_params") == 0 && param.s_val.length() > 0) contact_params = param.s_val;
 		else if (param.name.compare("require_100rel") == 0 && param.s_val.length() > 0) prack_support = param.s_val;
@@ -693,6 +850,15 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 		LOG(logINFO) << __FUNCTION__ << "unregister: account not found (" << account_full_name << ")" << std::endl;
 	}
 
+	SecOpts sec;
+	{
+		string err;
+		if (!parse_sec_opts(__FUNCTION__, config, transport, srtp, tls_ciphers, tls_version, srtp_crypto, sec, err)) {
+			fail_action(config, type, label, username, username, err);
+			return;
+		}
+	}
+
 	Test *test = new Test(config, type);
 	test->checks = checks;
 	test->local_user = username;
@@ -714,6 +880,15 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	if (transport_id == -1 && !transport.empty()) {
 		LOG(logERROR) << __FUNCTION__ << ": transport not supported for registrar: " << registrar;
 		return;
+	}
+	if (transport_id != -1 && sec.tls_given()) {
+		transport_id = select_sec_transport(config, transport_id, sec);
+		if (transport_id == -1) {
+			test->result_cause_code = 0;
+			test->reason = "cannot create TLS transport for tls_ciphers/tls_version";
+			test->update_result();
+			return;
+		}
 	}
 	if (transport_id != -1) {
 		acc_cfg.sipConfig.transportId = transport_id;
@@ -802,6 +977,7 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	// SRTP for incoming calls
 	vr::tolower(srtp);
 	if (srtp.find("dtls") != std::string::npos) {
+		vr_log_available_dtls_ciphers(__FUNCTION__);
 		acc_cfg.mediaConfig.srtpUse = PJMEDIA_SRTP_OPTIONAL;
 		acc_cfg.mediaConfig.srtpOpt.keyings.push_back(PJMEDIA_SRTP_KEYING_DTLS_SRTP);
 
@@ -818,6 +994,7 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 
 		LOG(logINFO) << __FUNCTION__ << " Forcing encryption";
 	}
+	apply_srtp_crypto(__FUNCTION__, acc_cfg, sec);
 
 	// PRACK (100rel) support
 	vr::tolower(prack_support);
@@ -837,6 +1014,7 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	} else {
 		acc->modify(acc_cfg);
 	}
+	store_sec_opts(acc, sec);
 	acc->setTest(test);
 	acc->account_name = account_name;
 }
@@ -889,6 +1067,9 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 	bool fail_on_accept {false};
 	bool disable_turn {false};
 	string srtp {"none"};
+	string srtp_crypto {};
+	string tls_ciphers {};
+	string tls_version {};
 	string force_contact {};
 	int code {200};
 	int expected_cause_code {200};
@@ -945,6 +1126,9 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		else if (param.name.compare("min_mos") == 0) min_mos = param.f_val;
 		else if (param.name.compare("rtp_stats") == 0) rtp_stats = param.b_val;
 		else if (param.name.compare("srtp") == 0 && param.s_val.length() > 0) srtp = param.s_val;
+		else if (param.name.compare("srtp_crypto") == 0) srtp_crypto = param.s_val;
+		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
+		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
 		else if (param.name.compare("force_contact") == 0) force_contact = param.s_val;
 		else if (param.name.compare("late_start") == 0) late_start = param.b_val;
 		else if (param.name.compare("wait_until") == 0) wait_until = get_call_state_from_string(param.s_val);
@@ -963,6 +1147,15 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		return;
 	}
 	filter_accountname(&account_name);
+
+	SecOpts sec;
+	{
+		string err;
+		if (!parse_sec_opts(__FUNCTION__, config, transport, srtp, tls_ciphers, tls_version, srtp_crypto, sec, err)) {
+			fail_action(config, type, label.empty() ? "accept_default" : label, "", account_name, err);
+			return;
+		}
+	}
 
 	// REFER policy: stored on the account, copied onto each call's Test in
 	// onIncomingCall(), resolved per-dialog in mod_voip_ranger.
@@ -989,6 +1182,14 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		if (transport_id == -1 && !transport.empty()) {
 			LOG(logERROR) << __FUNCTION__ << ": transport not supported for account: " << account_name;
 			return;
+		}
+		if (transport_id != -1 && sec.tls_given()) {
+			transport_id = select_sec_transport(config, transport_id, sec);
+			if (transport_id == -1) {
+				fail_action(config, type, label.empty() ? "accept_default" : label, "", account_name,
+				            "cannot create TLS transport for tls_ciphers/tls_version");
+				return;
+			}
 		}
 		if (transport_id != -1) {
 			acc_cfg.sipConfig.transportId = transport_id;
@@ -1022,6 +1223,7 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		// SRTP
 		vr::tolower(srtp);
 		if (srtp.find("dtls") != std::string::npos) {
+			vr_log_available_dtls_ciphers(__FUNCTION__);
 			acc_cfg.mediaConfig.srtpOpt.keyings.push_back(PJMEDIA_SRTP_KEYING_DTLS_SRTP);
 			acc_cfg.mediaConfig.srtpUse = PJMEDIA_SRTP_OPTIONAL;
 
@@ -1038,6 +1240,8 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 
 			LOG(logINFO) << __FUNCTION__ << " Forcing encryption";
 		}
+
+		apply_srtp_crypto(__FUNCTION__, acc_cfg, sec);
 
 		// PRACK (100rel) support
 		vr::tolower(prack_support);
@@ -1057,6 +1261,10 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		} else {
 			acc = config->createAccount(acc_cfg);
 		}
+		store_sec_opts(acc, sec);
+	} else {
+		// e.g. an account created by "register": its settings are kept
+		warn_reused_account(__FUNCTION__, config, acc, sec);
 	}
 
 	if (fail_on_accept) {
@@ -1143,6 +1351,9 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 	string label {};
 	string proxy {};
 	string srtp {"none"};
+	string srtp_crypto {};
+	string tls_ciphers {};
+	string tls_version {};
 	int expected_cause_code {200};
 	call_state_t wait_until {INV_STATE_NULL};
 	float min_mos {0.0};
@@ -1197,6 +1408,9 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		else if (param.name.compare("late_start") == 0) late_start = param.b_val;
 		else if (param.name.compare("disable_turn") == 0) disable_turn = param.b_val;
 		else if (param.name.compare("srtp") == 0 && param.s_val.length() > 0) srtp = param.s_val;
+		else if (param.name.compare("srtp_crypto") == 0) srtp_crypto = param.s_val;
+		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
+		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
 		else if (param.name.compare("force_contact") == 0) force_contact = param.s_val;
 		else if (param.name.compare("max_duration") == 0) max_duration = param.i_val;
 		else if (param.name.compare("max_ring_duration") == 0 && param.i_val != 0) max_ring_duration = param.i_val;
@@ -1232,6 +1446,15 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 
 		config->total_tasks_count += 100;
 		return;
+	}
+
+	SecOpts sec;
+	{
+		string err;
+		if (!parse_sec_opts(__FUNCTION__, config, transport, srtp, tls_ciphers, tls_version, srtp_crypto, sec, err)) {
+			fail_action(config, type, label, caller, callee, err);
+			return;
+		}
 	}
 
 	// REFER policy: stored per-Test below, resolved per-dialog in mod_voip_ranger.
@@ -1284,6 +1507,13 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		if (transport_id == -1 && !transport.empty()) {
 			LOG(logERROR) << __FUNCTION__ << ": transport not supported for target: " << target_uri;
 			return;
+		}
+		if (transport_id != -1 && sec.tls_given()) {
+			transport_id = select_sec_transport(config, transport_id, sec);
+			if (transport_id == -1) {
+				fail_action(config, type, label, caller, callee, "cannot create TLS transport for tls_ciphers/tls_version");
+				return;
+			}
 		}
 		if (transport_id != -1) {
 			acc_cfg.sipConfig.transportId = transport_id;
@@ -1370,6 +1600,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		// SRTP
 		vr::tolower(srtp);
 		if (srtp.find("dtls") != std::string::npos) {
+			vr_log_available_dtls_ciphers(__FUNCTION__);
 			acc_cfg.mediaConfig.srtpOpt.keyings.push_back(PJMEDIA_SRTP_KEYING_DTLS_SRTP);
 			acc_cfg.mediaConfig.srtpUse = PJMEDIA_SRTP_OPTIONAL;
 
@@ -1386,6 +1617,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 
 			LOG(logINFO) << __FUNCTION__ << " Forcing encryption";
 		}
+		apply_srtp_crypto(__FUNCTION__, acc_cfg, sec);
 
 		// PRACK (100rel) support
 		vr::tolower(prack_support);
@@ -1401,8 +1633,11 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		}
 
 		acc = config->createAccount(acc_cfg);
+		store_sec_opts(acc, sec);
 
 		LOG(logINFO) << __FUNCTION__ << ": session timer["<<timer<<"] :"<< acc_cfg.callConfig.timerUse << " TURN: "<< acc_cfg.natConfig.turnEnabled;
+	} else {
+		warn_reused_account(__FUNCTION__, config, acc, sec);
 	}
 
 	// When call_count > 1, each call gets a unique recording filename
@@ -1419,7 +1654,7 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		test->wait_state = wait_until;
 
 		if (test->wait_state != INV_STATE_NULL) {
-			test->state = VPR_RUN_WAIT;
+			test->state = VPT_RUN_WAIT;
 		}
 
 		test->expected_duration = expected_duration;
@@ -1591,9 +1826,13 @@ void Action::do_message(const vector<ActionParam> &params, const vector<ActionCh
 	string password {};
 	string realm {"*"};
 	string label {};
+	string tls_ciphers {};
+	string tls_version {};
 	int expected_cause_code {200};
 	for (auto param : params) {
 		if (param.name.compare("from") == 0) from = param.s_val;
+		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
+		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
 		else if (param.name.compare("to_uri") == 0) to_uri = param.s_val;
 		else if (param.name.compare("text") == 0) text = param.s_val;
 		else if (param.name.compare("transport") == 0) transport = param.s_val;
@@ -1602,6 +1841,15 @@ void Action::do_message(const vector<ActionParam> &params, const vector<ActionCh
 		else if (param.name.compare("realm") == 0 && param.s_val != "") realm = param.s_val;
 		else if (param.name.compare("label") == 0) label = param.s_val;
 		else if (param.name.compare("expected_cause_code") == 0) expected_cause_code = param.i_val;
+	}
+
+	SecOpts sec;
+	{
+		string err;
+		if (!parse_sec_opts(__FUNCTION__, config, transport, "", tls_ciphers, tls_version, "", sec, err)) {
+			fail_action(config, "message", label, username, to_uri, err);
+			return;
+		}
 	}
 
     string buddy_uri = "<sip:" + to_uri + ">";
@@ -1633,6 +1881,13 @@ void Action::do_message(const vector<ActionParam> &params, const vector<ActionCh
 			LOG(logERROR) << __FUNCTION__ << ": transport not supported for target: " << target_uri;
 			return;
 		}
+		if (transport_id != -1 && sec.tls_given()) {
+			transport_id = select_sec_transport(config, transport_id, sec);
+			if (transport_id == -1) {
+				fail_action(config, "message", label, username, target_uri, "cannot create TLS transport for tls_ciphers/tls_version");
+				return;
+			}
+		}
 		if (transport_id != -1) {
 			acc_cfg.sipConfig.transportId = transport_id;
 		}
@@ -1643,6 +1898,9 @@ void Action::do_message(const vector<ActionParam> &params, const vector<ActionCh
 		LOG(logINFO) <<__FUNCTION__ << ": create buddy account_uri:" << account_uri << "\n";
 
 		acc = config->createAccount(acc_cfg);
+		store_sec_opts(acc, sec);
+	} else {
+		warn_reused_account(__FUNCTION__, config, acc, sec);
 	}
 
 	Buddy buddy;
@@ -1685,8 +1943,12 @@ void Action::do_accept_message(const vector<ActionParam> &params, const vector<A
 	string label {};
 	string reason {};
 	string expected_message {};
+	string tls_ciphers {};
+	string tls_version {};
 	for (auto param : params) {
 		if (param.name.compare("account") == 0) account_name = param.s_val;
+		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
+		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
 		else if (param.name.compare("transport") == 0) transport = param.s_val;
 		else if (param.name.compare("code") == 0) code = param.i_val;
 		else if (param.name.compare("message_count") == 0) message_count = param.i_val;
@@ -1704,6 +1966,15 @@ void Action::do_accept_message(const vector<ActionParam> &params, const vector<A
 	vr::tolower(transport);
 	string transport_param = normalize_transport_param(transport);
 
+	SecOpts sec;
+	{
+		string err;
+		if (!parse_sec_opts(__FUNCTION__, config, transport, "", tls_ciphers, tls_version, "", sec, err)) {
+			fail_action(config, type, label, "", account_name, err);
+			return;
+		}
+	}
+
 	TestAccount *acc = config->findAccount(account_name);
 	AccountConfig acc_cfg;
 	if (!acc) {
@@ -1714,6 +1985,13 @@ void Action::do_accept_message(const vector<ActionParam> &params, const vector<A
 		if (transport_id == -1 && !transport.empty()) {
 			LOG(logERROR) << __FUNCTION__ << ": transport not supported for account: " << account_name;
 			return;
+		}
+		if (transport_id != -1 && sec.tls_given()) {
+			transport_id = select_sec_transport(config, transport_id, sec);
+			if (transport_id == -1) {
+				fail_action(config, type, label, "", account_name, "cannot create TLS transport for tls_ciphers/tls_version");
+				return;
+			}
 		}
 		if (transport_id != -1) {
 			acc_cfg.sipConfig.transportId = transport_id;
@@ -1733,6 +2011,9 @@ void Action::do_accept_message(const vector<ActionParam> &params, const vector<A
 		} else {
 			acc = config->createAccount(acc_cfg);
 		}
+		store_sec_opts(acc, sec);
+	} else {
+		warn_reused_account(__FUNCTION__, config, acc, sec);
 	}
 	acc->accept_label = label;
 	acc->reason = reason;
@@ -2198,7 +2479,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 		for (auto & account : config->accounts) {
 			AccountInfo acc_inf = account->getInfo();
 
-			if (account->test && account->test->state == VPR_DONE) {
+			if (account->test && account->test->state == VPT_DONE) {
 				delete account->test;
 				account->test = NULL;
 			} else if (account->test) {
@@ -2213,7 +2494,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 				tests_running += 1;
 			}
 			// event="message-summary" subscribe test pending (see TestAccount::onMwiInfo).
-			if (account->mwi_test && account->mwi_test->state != VPR_DONE) {
+			if (account->mwi_test && account->mwi_test->state != VPT_DONE) {
 				tests_running += 1;
 			}
 		}
@@ -2222,7 +2503,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 		// Without this, wait complete="true" doesn't actually wait for a subscribe to
 		// resolve - it only appeared to work when the SUBSCRIBE failed/resolved fast.
 		for (auto &buddy : config->subscriptions) {
-			if (buddy->test && buddy->test->state != VPR_DONE) {
+			if (buddy->test && buddy->test->state != VPT_DONE) {
 				tests_running += 1;
 			}
 		}
@@ -2243,7 +2524,7 @@ void Action::do_wait(const vector<ActionParam> &params) {
 		config->new_calls_lock.unlock();
 
 		for (auto & call : config->calls) {
-			if (call->test && call->test->state == VPR_DONE) {
+			if (call->test && call->test->state == VPT_DONE) {
 				//CallInfo ci = call->getInfo();
 				//if (ci.state == PJSIP_INV_STATE_DISCONNECTED)
 				//LOG(logINFO) << "delete call test["<<call->test<<"] = " << config->removeCall(call);
@@ -2378,8 +2659,8 @@ void Action::do_wait(const vector<ActionParam> &params) {
 				}
 
 				// Count this call as a running test if complete_all is set or the test
-				// is explicitly waiting (VPR_RUN_WAIT) — both block loop exit.
-				if (complete_all || call->test->state == VPR_RUN_WAIT) {
+				// is explicitly waiting (VPT_RUN_WAIT) — both block loop exit.
+				if (complete_all || call->test->state == VPT_RUN_WAIT) {
 					tests_running += 1;
 				}
 			}

@@ -101,6 +101,9 @@ AI assistant instructions (scenario writing, Docker usage, CI/CD integration gui
 | `--tls-cert <file>` | TLS certificate (pem) |
 | `--tls-verify-server` | verify the server certificate |
 | `--tls-verify-client` | verify the client certificate |
+| `--tls-ciphers <list>` | cipher list, `:` or `,` separated (OpenSSL names) |
+| `--tls-version <spec>` | allowed versions: `tlsv1_2`, `tlsv1_3`, `tlsv1_2,tlsv1_3`, `tlsv1_2+`, `tlsv1_3+` |
+| `--tls-list-ciphers` | print the cipher names this build supports, one per line, and exit |
 | `--graceful-shutdown` | wait a few seconds when shutting down |
 | `--rewrite-ack-transport` | WIP: rewrite the ACK transport before it is sent |
 
@@ -424,6 +427,9 @@ Places an outgoing call. One test result per call.
 | min_mos | float | minimal [MOS](https://en.wikipedia.org/wiki/Mean_opinion_score) value for this call |
 | late_start | bool | if `true` no SDP will be included in the INVITE and will result in a late offer in 200 OK/ACK |
 | srtp | string | comma-separated values of the following: `sdes` - add SDES support, `dtls` - add DTLS-SRTP support, `force` - make SRTP mandatory. Note, if you don't specify `force`, call would be made with plain RTP |
+| srtp_crypto | string | Ordered list of SRTP crypto suites to accept, `:` or `,` separated, e.g. `AEAD_AES_256_GCM,AES_CM_128_HMAC_SHA1_80`. Needs `sdes` or `dtls` in `srtp`. Default: every suite compiled in |
+| tls_ciphers | string | TLS cipher list for this action's TLS transport, `:` or `,` separated, in preference order (OpenSSL names, see `--tls-list-ciphers`). Only with `transport` `tls`, `tls6`, `sips` or `sips6`; ignored with a warning otherwise |
+| tls_version | string | Allowed TLS versions for this action's TLS transport: `tlsv1_2`, `tlsv1_3`, `tlsv1_2,tlsv1_3`, `tlsv1_2+` (1.2 and newer), `tlsv1_3+`. TLS 1.0/1.1 are not supported. Default: PJSIP default (**no TLS 1.3**) |
 | timer | string | control SIP session timers, possible values are: `inactive`, `optional`, `required` or `always` |
 | require_100rel | string | [RFC3262](https://www.ietf.org/rfc/rfc3262.txt) support. `force` - will place 100rel in Require header. `optional` - will cause 100rel to be used if the UAS indicates that it supports it. `none` by default |
 | disable_turn | bool | if `true` - global TURN configuration is ignored for this account |
@@ -529,6 +535,9 @@ Answers incoming calls. One test result per received call.
 | min_mos | float | minimal [MOS](https://en.wikipedia.org/wiki/Mean_opinion_score) value for this call |
 | late_start | bool | if `true` answer with no SDP in the 200 OK, expecting a late offer in the ACK |
 | srtp | string | comma-separated values of the following: `sdes` - add SDES support, `dtls` - add DTLS-SRTP support, `force` - make SRTP mandatory |
+| srtp_crypto | string | Ordered list of SRTP crypto suites to accept, `:` or `,` separated, e.g. `AEAD_AES_256_GCM,AES_CM_128_HMAC_SHA1_80`. Needs `sdes` or `dtls` in `srtp`. Default: every suite compiled in |
+| tls_ciphers | string | TLS cipher list for this action's TLS transport, `:` or `,` separated, in preference order (OpenSSL names, see `--tls-list-ciphers`). Only with `transport` `tls`, `tls6`, `sips` or `sips6`; ignored with a warning otherwise |
+| tls_version | string | Allowed TLS versions for this action's TLS transport: `tlsv1_2`, `tlsv1_3`, `tlsv1_2,tlsv1_3`, `tlsv1_2+` (1.2 and newer), `tlsv1_3+`. TLS 1.0/1.1 are not supported. Default: PJSIP default (**no TLS 1.3**) |
 | timer | string | control SIP session timers, possible values are: `inactive`, `optional`, `required` or `always` |
 | require_100rel | string | [RFC3262](https://www.ietf.org/rfc/rfc3262.txt) support. `force` - will reject incoming calls unless it has 100rel in Supported header, `optional` - will cause 100rel to be used if UAC indicates that it supports it. `none` by default |
 | disable_turn | bool | if `true` - global TURN configuration is ignored for this account |
@@ -575,6 +584,9 @@ Registers an account. The account can then receive calls (`accept` with `match_a
 | instance_id | string | same as `reg_id`, if not present, it will be generated automatically |
 | rewrite_contact | bool | default `false`, if `true` detect public IP when registering and rewrite the contact header |
 | srtp | string | comma-separated values of the following: `sdes` - add SDES support, `dtls` - add DTLS-SRTP support, `force` - make SRTP mandatory. Used for incoming calls to this account |
+| srtp_crypto | string | Ordered list of SRTP crypto suites to accept, `:` or `,` separated, e.g. `AEAD_AES_256_GCM,AES_CM_128_HMAC_SHA1_80`. Needs `sdes` or `dtls` in `srtp`. Default: every suite compiled in |
+| tls_ciphers | string | TLS cipher list for this action's TLS transport, `:` or `,` separated, in preference order (OpenSSL names, see `--tls-list-ciphers`). Only with `transport` `tls`, `tls6`, `sips` or `sips6`; ignored with a warning otherwise |
+| tls_version | string | Allowed TLS versions for this action's TLS transport: `tlsv1_2`, `tlsv1_3`, `tlsv1_2,tlsv1_3`, `tlsv1_2+` (1.2 and newer), `tlsv1_3+`. TLS 1.0/1.1 are not supported. Default: PJSIP default (**no TLS 1.3**) |
 | require_100rel | string | [RFC3262](https://www.ietf.org/rfc/rfc3262.txt) support. Depends on use of this account as UAC or UAS later. If used as UAC - see [call](#call), in a case of UAS - [accept](#accept) respectively |
 | disable_turn | bool | if `true` - global TURN configuration is ignored for this account. Used for incoming calls to this account |
 

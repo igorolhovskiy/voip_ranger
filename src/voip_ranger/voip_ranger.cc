@@ -21,6 +21,7 @@
 #include "mod_voip_ranger.hh"
 #include "action.hh"
 #include "check.hh"
+#include "tls_opts.hh"
 #define THIS_FILE "voip_ranger.cc"
 #include <pjsua2/account.hpp>
 #include <pjsua2/call.hpp>
@@ -761,10 +762,70 @@ void TestCall::onDtmfDigit(OnDtmfDigitParam &prm) {
 	test->dtmf_recv.append(prm.digit);
 }
 
+/*
+ * Negotiated security parameters of a call, reported in the JSON result
+ * (tls_version, tls_cipher, srtp_crypto).
+ */
+
+// Fill test->tls_version / tls_cipher from the SIP TLS connection the call
+// uses, once that connection's handshake is known.
+static void fill_tls_info(Test *test) {
+	if (!test || !test->sip_transport || !test->tls_version.empty()) return;
+	if (!test->config || !test->config->ep) return;
+	test->config->ep->getTlsInfo(test->sip_transport, test->tls_version, test->tls_cipher);
+}
+
+// The SIP TLS transport the event's message went through, or nullptr.
+static void *sip_event_transport(const SipEvent &e) {
+	const pjsip_tx_data *tdata = nullptr;
+	const pjsip_rx_data *rdata = nullptr;
+	if (e.type == PJSIP_EVENT_TX_MSG) {
+		tdata = (const pjsip_tx_data *) e.body.txMsg.tdata.pjTxData;
+	} else if (e.type == PJSIP_EVENT_RX_MSG) {
+		rdata = (const pjsip_rx_data *) e.body.rxMsg.rdata.pjRxData;
+	} else if (e.type == PJSIP_EVENT_TSX_STATE) {
+		if (e.body.tsxState.type == PJSIP_EVENT_RX_MSG)
+			rdata = (const pjsip_rx_data *) e.body.tsxState.src.rdata.pjRxData;
+		else if (e.body.tsxState.type == PJSIP_EVENT_TX_MSG)
+			tdata = (const pjsip_tx_data *) e.body.tsxState.src.tdata.pjTxData;
+	}
+	pjsip_transport *tp = nullptr;
+	if (tdata) tp = tdata->tp_info.transport;
+	if (rdata) tp = rdata->tp_info.transport;
+	if (tp && (tp->key.type == PJSIP_TRANSPORT_TLS || tp->key.type == PJSIP_TRANSPORT_TLS6))
+		return tp;
+	return nullptr;
+}
+
+// Set test->srtp_crypto from the first audio stream with active SRTP. SDES is
+// known when media starts; DTLS-SRTP only once its handshake completes (pjsua
+// does not report that), so this is also called when the stream is destroyed.
+static void fill_srtp_info(Test *test, const CallInfo &ci) {
+	if (!test || !test->srtp_crypto.empty()) return;
+	for (unsigned mi = 0; mi < ci.media.size(); ++mi) {
+		if (ci.media[mi].type != PJMEDIA_TYPE_AUDIO) continue;
+		pjmedia_transport_info tpinfo;
+		pjmedia_transport_info_init(&tpinfo);
+		if (pjsua_call_get_med_transport_info(ci.id, mi, &tpinfo) != PJ_SUCCESS) continue;
+		pjmedia_srtp_info *srtp_info = (pjmedia_srtp_info *)
+			pjmedia_transport_info_get_spc_info(&tpinfo, PJMEDIA_TRANSPORT_TYPE_SRTP);
+		if (srtp_info && srtp_info->active && srtp_info->tx_policy.name.slen > 0) {
+			test->srtp_crypto = std::string(srtp_info->tx_policy.name.ptr, srtp_info->tx_policy.name.slen);
+			LOG(logINFO) << __FUNCTION__ << " call[" << ci.id << "] SRTP crypto in use: " << test->srtp_crypto;
+			return;
+		}
+	}
+}
+
 void TestCall::onCallMediaState(OnCallMediaStateParam &prm) {
 	CallInfo ci = getInfo();
 
 	LOG(logINFO) <<__FUNCTION__<< " id:" << ci.id;
+
+	if (test) {
+		fill_tls_info(test);
+		fill_srtp_info(test, ci);
+	}
 
 	if (test && ci.state == PJSIP_INV_STATE_EARLY && test->record_early && test->recording.length() > 0 && !test->is_recording_running) {
 		LOG(logINFO) <<__FUNCTION__<< " Start call recording in early state";
@@ -838,6 +899,7 @@ void TestCall::onCallMediaUpdate(OnCallMediaStateParam &prm) {
 void TestCall::onStreamDestroyed(OnStreamDestroyedParam &prm) {
 	CallInfo ci = getInfo();
 	LOG(logINFO) <<__FUNCTION__<<" id:"<<ci.id<<" idx["<<prm.streamIdx<<"]";
+	fill_srtp_info(test, ci);
 	pjmedia_stream const *pj_stream = (pjmedia_stream *)&prm.stream;
 	//pjmedia_stream_info *pj_stream_info;
 
@@ -990,6 +1052,12 @@ void TestCall::onStreamCreated(OnStreamCreatedParam &prm) {
 void TestCall::onCallState(OnCallStateParam &prm) {
 	PJ_UNUSED_ARG(prm);
 
+	if (test) {
+		void *tp = sip_event_transport(prm.e);
+		if (tp) test->sip_transport = tp;
+		fill_tls_info(test);
+	}
+
 	if (prm.e.type == PJSIP_EVENT_TX_MSG) {
 		pjsip_tx_data *pjsip_txdata = (pjsip_tx_data *) prm.e.body.txMsg.tdata.pjTxData;
 		if (pjsip_txdata && pjsip_txdata->msg && pjsip_txdata->msg->type == PJSIP_REQUEST_MSG) {
@@ -1049,8 +1117,8 @@ void TestCall::onCallState(OnCallStateParam &prm) {
 			test->peer_socket = pjsip_data->tp_info.dst_name;
 			test->peer_socket = test->peer_socket +":"+ std::to_string(pjsip_data->tp_info.dst_port);
 		}
-		if (test->state != VPR_DONE && test->wait_state && (int)test->wait_state <= (int)ci.state ) {
-			test->state = VPR_RUN;
+		if (test->state != VPT_DONE && test->wait_state && (int)test->wait_state <= (int)ci.state ) {
+			test->state = VPT_RUN;
 			LOG(logDEBUG) <<__FUNCTION__<<": [test-wait-return]";
 		}
 		LOG(logINFO) <<__FUNCTION__<<": ["<<getId()<<"]role["<<(ci.role==0?"CALLER":"CALLEE")<<"]id["<<ci.callIdString
@@ -1066,7 +1134,7 @@ void TestCall::onCallState(OnCallStateParam &prm) {
 		test->result_cause_code = (int)ci.lastStatusCode;
 		test->reason = ci.lastReason;
 		if (ci.state == PJSIP_INV_STATE_DISCONNECTED || (test->hangup_duration && ci.connectDuration.sec >= test->hangup_duration) ){
-			if (test->state != VPR_DONE) {
+			if (test->state != VPT_DONE) {
 				test->update_result();
 			}
 			if (ci.state == PJSIP_INV_STATE_DISCONNECTED) {
@@ -1236,7 +1304,14 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 		call->test->sip_call_id = ci.callIdString;
 		call->test->transport = pjsip_data->tp_info.transport->type_name;
 		call->test->peer_socket = iprm.rdata.srcAddress;
-		call->test->state = VPR_RUN_WAIT;
+		{
+			pjsip_transport *tp = pjsip_data->tp_info.transport;
+			if (tp->key.type == PJSIP_TRANSPORT_TLS || tp->key.type == PJSIP_TRANSPORT_TLS6) {
+				call->test->sip_transport = tp;
+				fill_tls_info(call->test);
+			}
+		}
+		call->test->state = VPT_RUN_WAIT;
 		call->test->rtp_stats = rtp_stats = true;
 
 		LOG(logINFO) <<__FUNCTION__<<": rtp_stats:" << rtp_stats;
@@ -1257,7 +1332,7 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 		LOG(logINFO) <<__FUNCTION__<<": play file:" << play;
 
 		if (wait_state != INV_STATE_NULL) {
-			call->test->state = VPR_RUN_WAIT;
+			call->test->state = VPT_RUN_WAIT;
 		}
 
 		call->test->play_dtmf = play_dtmf;
@@ -1622,7 +1697,7 @@ void Test::update_result() {
 	bool success = false;
 	get_time_string(now, sizeof(now));
 	end_time = now;
-	state = VPR_DONE;
+	state = VPT_DONE;
 	std::string res = "FAIL";
 	std::string res_text = "No info";
 
@@ -1853,6 +1928,16 @@ void Test::update_result() {
 	if (expected_dtmf.length() > 0) {
 		result_line_json += ", \"expected_dtmf\": \""+expected_dtmf+"\"";
 	}
+	// Negotiated security parameters: only present when TLS / SRTP was used
+	if (!tls_version.empty()) {
+		result_line_json += ", \"tls_version\": \""+tls_version+"\"";
+	}
+	if (!tls_cipher.empty()) {
+		result_line_json += ", \"tls_cipher\": \""+tls_cipher+"\"";
+	}
+	if (!srtp_crypto.empty()) {
+		result_line_json += ", \"srtp_crypto\": \""+srtp_crypto+"\"";
+	}
 
 
 	result_line_json += ", \"call_info\":{"
@@ -2045,6 +2130,53 @@ void Config::createDefaultAccount() {
 	TestAccount *acc = createAccount(acc_cfg);
 	acc->play = play_silence;
 	LOG(logINFO) <<__FUNCTION__<<" created, TURN:"<< acc_cfg.natConfig.turnEnabled;
+}
+
+unsigned Config::tls_default_proto() const {
+	return tls_cfg.proto ? tls_cfg.proto : vr_tls_default_proto();
+}
+
+TransportId Config::getTlsTransport(const std::vector<int> &ciphers, unsigned proto, bool v6) {
+	TransportId def = v6 ? transport_id_tls6 : transport_id_tls;
+	if (proto == 0) proto = tls_default_proto();
+	if (def == -1) {
+		LOG(logERROR) << __FUNCTION__ << ": no default TLS" << (v6 ? "6" : "") << " transport, cannot create a TLS listener";
+		return -1;
+	}
+	if (ciphers == tls_cfg.ciphers && proto == tls_default_proto()) {
+		return def;
+	}
+
+	std::string key = std::string(v6 ? "v6|" : "v4|") + std::to_string(proto) + "|";
+	for (int id : ciphers) key += std::to_string(id) + ",";
+
+	std::lock_guard<std::mutex> lock(tls_transports_lock);
+	auto it = tls_transports.find(key);
+	if (it != tls_transports.end()) {
+		return it->second;
+	}
+
+	if (!ep) return -1;
+	try {
+		if (!ep->libIsThreadRegistered()) {
+			ep->libRegisterThread("vr_tls_tp");
+		}
+		TransportConfig tcfg = v6 ? tls_tcfg6 : tls_tcfg4;
+		tcfg.port = 0;
+		tcfg.tlsConfig.ciphers = ciphers;
+		tcfg.tlsConfig.proto = proto;
+		TransportId id = ep->transportCreate(v6 ? PJSIP_TRANSPORT_TLS6 : PJSIP_TRANSPORT_TLS, tcfg);
+		TransportInfo ti = ep->transportGetInfo(id);
+		LOG(logINFO) << __FUNCTION__ << ": created TLS" << (v6 ? "6" : "") << " transport id[" << id
+		             << "] local[" << ti.localName << "] ciphers[" << vr_tls_cipher_names(ciphers)
+		             << "] versions[" << vr_tls_proto_str(proto) << "]";
+		tls_transports[key] = id;
+		return id;
+	} catch (Error &err) {
+		LOG(logERROR) << __FUNCTION__ << ": failed to create TLS transport ciphers[" << vr_tls_cipher_names(ciphers)
+		              << "] versions[" << vr_tls_proto_str(proto) << "]: " << err.info();
+		return -1;
+	}
 }
 
 TestAccount* Config::createAccount(AccountConfig acc_cfg) {
@@ -2286,6 +2418,29 @@ replay:
 *   VoipRangerEndpoint implementation
 */
 
+void VoipRangerEndpoint::onTransportState(const OnTransportStateParam &prm) {
+	if (prm.state == PJSIP_TP_STATE_CONNECTED && prm.tlsInfo.established) {
+		vr_log_available_tls_ciphers(__FUNCTION__);
+		std::string version = vr_tls_negotiated_version(prm.tlsInfo.protocol, prm.tlsInfo.cipherName);
+		LOG(logINFO) << __FUNCTION__ << ": TLS connected local[" << prm.tlsInfo.localAddr << "] remote["
+		             << prm.tlsInfo.remoteAddr << "] version[" << version << "] cipher[" << prm.tlsInfo.cipherName << "]";
+		std::lock_guard<std::mutex> lock(tls_info_lock);
+		tls_info[prm.hnd] = std::make_pair(version, prm.tlsInfo.cipherName);
+	} else if (prm.state == PJSIP_TP_STATE_DISCONNECTED || prm.state == PJSIP_TP_STATE_DESTROY) {
+		std::lock_guard<std::mutex> lock(tls_info_lock);
+		tls_info.erase(prm.hnd);
+	}
+}
+
+bool VoipRangerEndpoint::getTlsInfo(void *transport, std::string &version, std::string &cipher) {
+	std::lock_guard<std::mutex> lock(tls_info_lock);
+	auto it = tls_info.find(transport);
+	if (it == tls_info.end()) return false;
+	version = it->second.first;
+	cipher = it->second.second;
+	return true;
+}
+
 void VoipRangerEndpoint::onSelectAccount(OnSelectAccountParam &param) {
 	LOG(logDEBUG) <<__FUNCTION__<<" account_index:" << param.accountIndex << "\n" << param.rdata.wholeMsg;
 
@@ -2395,6 +2550,9 @@ int main(int argc, char **argv){
 	int timer_ms = 0;
 	int max_calls = PJSUA_MAX_CALLS;
 	std::vector<std::string> nameservers;
+	std::string tls_ciphers_arg;
+	bool tls_ciphers_given = false;
+	bool tls_list_ciphers = false;
 	config.rtp_cfg.port = 4000;
 	ep.config = &config;
 	config.ep = &ep;
@@ -2407,30 +2565,33 @@ int main(int argc, char **argv){
 	for (int i = 1; i < argc; ++i) {
 		std::string arg = argv[i];
 		if ((arg == "-h") || (arg == "--help")) {
-			LOG(logINFO) <<"\n"<< argv[0] <<"\n"
-			" -h, --help                        Show this help and exit\n"
-			" -v, --version                     Show the voip_ranger version and exit\n"
-			" -c, --conf <file>                 XML scenario file, default " << conf_fn << "\n"
-			" -o, --output <file>               JSON result file, default " << log_test_fn << ". Another file suffixed with \".pjsua\" is also created with all the logs from PJSIP\n"
-			" -l, --log <file>                  voip_ranger log file name\n"
-			" --log-level-file <0-10>           File log level, default " << log_level_file << "\n"
-			" --log-level-console <0-10>        Console log level, default " << log_level_console << "\n"
-			" -p, --port <port>                 Local SIP port, default " << port << ". TLS listens on port + 1\n"
-			" -t, --timer_ms <ms>               pjsua transaction timer D, default 32s\n"
-			" --tcp / --udp                     Only listen to TCP / UDP\n"
-			" --ip-addr <IP>                    Use the specified address as SIP and RTP addresses\n"
-			" --bound-addr <IP>                 Bind transports to this IP interface\n"
-			" --rtp-port <1-65535>              First port of the RTP port range, default " << config.rtp_cfg.port << "\n"
-			" --rtp-port-end <1-65535>          Last port of the RTP port range\n"
-			" --nameserver <IP|host>            DNS nameserver for SIP SRV/NAPTR resolution; repeat for multiple\n"
-			" --max-calls <N>                   Maximum number of concurrent calls, default and maximum " << PJSUA_MAX_CALLS << "\n"
-			" --tls-calist <file>               TLS CA list (pem format)\n"
-			" --tls-privkey <file>              TLS private key (pem format)\n"
-			" --tls-cert <file>                 TLS certificate (pem format)\n"
-			" --tls-verify-server               Verify the TLS server certificate\n"
-			" --tls-verify-client               Verify the TLS client certificate\n"
-			" --rewrite-ack-transport           WIP: rewrite the ACK transport before it is sent\n"
-			" --graceful-shutdown               Wait a few seconds when shutting down\n";
+			LOG(logINFO) <<"\n"<< argv[0] <<"                                \n"\
+            " -v --version                      voip_ranger version       \n"\
+            " --log-level-file <0-10>           file log level            \n"\
+            " --log-level-console <0-10>        console log level         \n"\
+            " -p --port <5060>                  local port                \n"\
+            " -c,--conf <conf.xml>              XML scenario file         \n"\
+            " -l,--log <logfilename>            voip_ranger log file name \n"\
+            " -t, timer_ms <ms>                 pjsua timer_d for transaction default to 32s\n"\
+            " -o,--output <result.json>         json result file name, another file suffixed with \".pjsua\" will also be created with all the logs from PJ-SIP \n"\
+            " --tls-calist <path/file_name>     TLS CA list (pem format)     \n"\
+            " --tls-privkey <path/file_name>    TLS private key (pem format) \n"\
+            " --tls-cert <path/file_name>       TLS certificate (pem format) \n"\
+            " --tls-verify-server               TLS verify server certificate \n"\
+            " --tls-verify-client               TLS verify client certificate \n"\
+            " --tls-ciphers <list>              TLS cipher list for the default TLS transports (':' or ',' separated)\n"\
+            " --tls-version <spec>              allowed TLS versions: tlsv1_2, tlsv1_3, tlsv1_2,tlsv1_3, tlsv1_2+ (default: PJSIP default, no TLS 1.3)\n"\
+            " --tls-list-ciphers                print the TLS cipher names this build supports and exit\n"\
+            " --rewrite-ack-transport           WIP first use case of rewriting messages before they are sent \n"\
+            " --graceful-shutdown               Wait a few seconds when shutting down\n"\
+            " --tcp / --udp                     Only listen to TCP/UDP    \n"\
+            " --ip-addr <IP>                    Use the specified address as SIP and RTP addresses\n"\
+            " --bound-addr <IP>                 Bind transports to this IP interface\n"\
+ 			" --rtp-port <1-65535>              Starting port of the range used for RTP\n"\
+            " --rtp-port-end <1-65535>          End of of the range range used for RTP\n"\
+            " --nameserver <IP|host>            DNS nameserver for SIP SRV/NAPTR resolution; repeat for multiple\n"\
+            " --max-calls <N>                   Maximum number of concurrent calls (default and maximum 512)\n"\
+            "                                                             \n";
 			return 0;
 		} else if ( (arg == "-v") || (arg == "--version") ) {
 			LOG(logINFO) <<"version: voip_ranger "<<VERSION<<std::endl;
@@ -2499,6 +2660,25 @@ int main(int argc, char **argv){
 			config.tls_cfg.ca_list = argv[++i];
 		} else if (arg == "--tls-cert") {
 			config.tls_cfg.certificate = argv[++i];
+		} else if (arg == "--tls-ciphers") {
+			if (i + 1 >= argc) {
+				std::cerr << "--tls-ciphers: missing value" << std::endl;
+				return 1;
+			}
+			tls_ciphers_arg = argv[++i];
+			tls_ciphers_given = true;
+		} else if (arg == "--tls-version") {
+			if (i + 1 >= argc) {
+				std::cerr << "--tls-version: missing value" << std::endl;
+				return 1;
+			}
+			std::string err;
+			if (!vr_parse_tls_version(argv[++i], config.tls_cfg.proto, err)) {
+				std::cerr << "--tls-version: " << err << std::endl;
+				return 1;
+			}
+		} else if (arg == "--tls-list-ciphers") {
+			tls_list_ciphers = true;
 		} else if ( (arg == "-p") || (arg == "--port")) {
 			if (i + 1 < argc) {
 				port = safe_atoi(argv[++i]);
@@ -2547,8 +2727,31 @@ int main(int argc, char **argv){
 
 	LOG(logINFO) <<"pjsip_config->tsx.t1 :" << pjsip_config->tsx.t1 <<"\n";
 
+	if (tls_list_ciphers) {
+		// Keep pjlib's startup logging off stdout.
+		pj_log_set_level(0);
+	}
 	try {
 		ep.libCreate();
+		if (tls_list_ciphers) {
+			for (const auto &name : vr_tls_available_cipher_names()) {
+				std::cout << name << std::endl;
+			}
+			return 0;
+		}
+		if (tls_ciphers_given) {
+			std::string err;
+			if (!vr_parse_tls_ciphers(tls_ciphers_arg, config.tls_cfg.ciphers, err)) {
+				std::cerr << "--tls-ciphers: " << err << std::endl;
+				LOG(logERROR) << "--tls-ciphers: " << err;
+				return 1;
+			}
+		}
+		if (tls_ciphers_given || config.tls_cfg.proto) {
+			LOG(logINFO) << "default TLS transport: ciphers[" << vr_tls_cipher_names(config.tls_cfg.ciphers)
+			             << "] versions[" << vr_tls_proto_str(config.tls_default_proto()) << "]";
+			vr_tls_warn_combination("--tls-ciphers/--tls-version", config.tls_cfg.ciphers, config.tls_default_proto());
+		}
 		{
 			// Always register mod_voip_ranger; its behaviours are opt-in
 			// (see mod_voip_ranger.cc), so this doesn't change stock behaviour.
@@ -2677,9 +2880,20 @@ int main(int argc, char **argv){
 			tcfg4.tlsConfig.privKeyFile = config.tls_cfg.private_key;
 			tcfg4.tlsConfig.verifyServer = config.tls_cfg.verify_server;
 			tcfg4.tlsConfig.verifyClient = config.tls_cfg.verify_client;
+			// --tls-ciphers / --tls-version: only applied when given, otherwise
+			// the OpenSSL default cipher list and PJSIP default versions stay.
+			if (!config.tls_cfg.ciphers.empty()) {
+				tcfg4.tlsConfig.ciphers = config.tls_cfg.ciphers;
+			}
+			if (config.tls_cfg.proto) {
+				tcfg4.tlsConfig.proto = config.tls_cfg.proto;
+			}
 			tcfg6.tlsConfig = tcfg4.tlsConfig;
-			// Optional, set ciphers. You can select a certain cipher/rearrange the order of ciphers here.
-			// tcfg.tlsConfig.ciphers = ep.utilSslGetAvailableCiphers();
+			// Templates for per-action TLS listeners (see Config::getTlsTransport)
+			config.tls_tcfg4 = tcfg4;
+			config.tls_tcfg6 = tcfg6;
+			config.tls_tcfg4.port = 0;
+			config.tls_tcfg6.port = 0;
 			try {
 				config.transport_id_tls = ep.transportCreate(PJSIP_TRANSPORT_TLS, tcfg4);
 				LOG(logINFO) << __FUNCTION__ << ": TLS tcfg.tlsConfig.ca_list      :" << tcfg4.tlsConfig.CaListFile;
