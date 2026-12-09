@@ -20,6 +20,7 @@ set(VOIP_RANGER_SRCS_CPP
 	${VOIP_RANGER_SRC_DIR}/voip_ranger.cc
 	${VOIP_RANGER_SRC_DIR}/action.cc
 	${VOIP_RANGER_SRC_DIR}/check.cc
+	${VOIP_RANGER_SRC_DIR}/tls_opts.cc
 )
 
 set(VOIP_RANGER_SRCS_C
