@@ -30,3 +30,7 @@
 // TCP transport idle timeout in seconds (default is 33)
 // Increase to 1800s (1/2 hour) to keep connections alive during long calls
 #define PJSIP_TRANSPORT_IDLE_TIME 1800
+
+// Additional SRTP ciphers (AEAD_AES_*_GCM, see pjmedia/config.h)
+#define PJMEDIA_SRTP_HAS_AES_GCM_256   1
+#define PJMEDIA_SRTP_HAS_AES_GCM_128   1
