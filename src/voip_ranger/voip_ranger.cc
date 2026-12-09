@@ -1135,6 +1135,9 @@ void TestCall::onCallState(OnCallStateParam &prm) {
 		test->reason = ci.lastReason;
 		if (ci.state == PJSIP_INV_STATE_DISCONNECTED || (test->hangup_duration && ci.connectDuration.sec >= test->hangup_duration) ){
 			if (test->state != VPT_DONE) {
+				// DTLS-SRTP is only known once its handshake is done: refresh
+				// while the media is still up (hangup_duration reached).
+				fill_srtp_info(test, ci);
 				test->update_result();
 			}
 			if (ci.state == PJSIP_INV_STATE_DISCONNECTED) {
@@ -1219,6 +1222,11 @@ void TestAccount::onRegState(OnRegStateParam &prm) {
 		if (prm.rdata.pjRxData && prm.code != 408 && prm.code != PJSIP_SC_SERVICE_UNAVAILABLE) {
 			pjsip_rx_data *pjsip_data = (pjsip_rx_data *) prm.rdata.pjRxData;
 			test->transport = pjsip_data->tp_info.transport->type_name;
+			pjsip_transport *tp = pjsip_data->tp_info.transport;
+			if (tp->key.type == PJSIP_TRANSPORT_TLS || tp->key.type == PJSIP_TRANSPORT_TLS6) {
+				test->sip_transport = tp;
+				fill_tls_info(test);
+			}
 
 			// Checks declared under a register action apply to the REGISTER response.
 			std::string message;
@@ -1293,6 +1301,9 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 		call->test->expected_codec = expected_codec;
 		call->test->min_mos = min_mos;
 		call->test->expected_dtmf = expected_dtmf;
+		call->test->expected_tls_version = expected_tls_version;
+		call->test->expected_tls_cipher = expected_tls_cipher;
+		call->test->expected_srtp_crypto = expected_srtp_crypto;
 
 		LOG(logINFO)<<__FUNCTION__<<": local["<< ci.localUri <<"]";
 
@@ -1749,6 +1760,12 @@ void Test::update_result() {
 		// res_text is set by validateDuration
 	} else if (expected_codec != "" && expected_codec != codec) {
 		res_text = "Expected codec " + expected_codec + " != " + codec + " actual";
+	} else if (!expected_tls_version.empty() && !ieq(expected_tls_version, tls_version)) {
+		res_text = "Expected TLS version " + expected_tls_version + " != " + (tls_version.empty() ? "none" : tls_version) + " actual";
+	} else if (!expected_tls_cipher.empty() && !ieq(expected_tls_cipher, tls_cipher)) {
+		res_text = "Expected TLS cipher " + expected_tls_cipher + " != " + (tls_cipher.empty() ? "none" : tls_cipher) + " actual";
+	} else if (!expected_srtp_crypto.empty() && !ieq(expected_srtp_crypto, srtp_crypto)) {
+		res_text = "Expected SRTP crypto " + expected_srtp_crypto + " != " + (srtp_crypto.empty() ? "none" : srtp_crypto) + " actual";
 	} else if (max_duration && max_duration < connect_duration) {
 		res_text = "Max call duration " + std::to_string(max_duration) + " < " + std::to_string(connect_duration) + " actual call duration";
 	} else if (call_count > 0) {
@@ -1937,6 +1954,15 @@ void Test::update_result() {
 	}
 	if (!srtp_crypto.empty()) {
 		result_line_json += ", \"srtp_crypto\": \""+srtp_crypto+"\"";
+	}
+	if (!expected_tls_version.empty()) {
+		result_line_json += ", \"expected_tls_version\": \""+expected_tls_version+"\"";
+	}
+	if (!expected_tls_cipher.empty()) {
+		result_line_json += ", \"expected_tls_cipher\": \""+expected_tls_cipher+"\"";
+	}
+	if (!expected_srtp_crypto.empty()) {
+		result_line_json += ", \"expected_srtp_crypto\": \""+expected_srtp_crypto+"\"";
 	}
 
 

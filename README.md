@@ -430,6 +430,9 @@ Places an outgoing call. One test result per call.
 | srtp_crypto | string | Ordered list of SRTP crypto suites to accept, `:` or `,` separated, e.g. `AEAD_AES_256_GCM,AES_CM_128_HMAC_SHA1_80`. Needs `sdes` or `dtls` in `srtp`. Default: every suite compiled in |
 | tls_ciphers | string | TLS cipher list for this action's TLS transport, `:` or `,` separated, in preference order (OpenSSL names, see `--tls-list-ciphers`). Only with `transport` `tls`, `tls6`, `sips` or `sips6`; ignored with a warning otherwise |
 | tls_version | string | Allowed TLS versions for this action's TLS transport: `tlsv1_2`, `tlsv1_3`, `tlsv1_2,tlsv1_3`, `tlsv1_2+` (1.2 and newer), `tlsv1_3+`. TLS 1.0/1.1 are not supported. Default: PJSIP default (**no TLS 1.3**) |
+| expected_tls_version | string | Expected TLS version if applicable |
+| expected_tls_cipher | string | Expected TLS chiper if applicable |
+| expected_srtp_crypto | string | Expected SRTP crypto chiper if applicable |
 | timer | string | control SIP session timers, possible values are: `inactive`, `optional`, `required` or `always` |
 | require_100rel | string | [RFC3262](https://www.ietf.org/rfc/rfc3262.txt) support. `force` - will place 100rel in Require header. `optional` - will cause 100rel to be used if the UAS indicates that it supports it. `none` by default |
 | disable_turn | bool | if `true` - global TURN configuration is ignored for this account |
@@ -538,6 +541,9 @@ Answers incoming calls. One test result per received call.
 | srtp_crypto | string | Ordered list of SRTP crypto suites to accept, `:` or `,` separated, e.g. `AEAD_AES_256_GCM,AES_CM_128_HMAC_SHA1_80`. Needs `sdes` or `dtls` in `srtp`. Default: every suite compiled in |
 | tls_ciphers | string | TLS cipher list for this action's TLS transport, `:` or `,` separated, in preference order (OpenSSL names, see `--tls-list-ciphers`). Only with `transport` `tls`, `tls6`, `sips` or `sips6`; ignored with a warning otherwise |
 | tls_version | string | Allowed TLS versions for this action's TLS transport: `tlsv1_2`, `tlsv1_3`, `tlsv1_2,tlsv1_3`, `tlsv1_2+` (1.2 and newer), `tlsv1_3+`. TLS 1.0/1.1 are not supported. Default: PJSIP default (**no TLS 1.3**) |
+| expected_tls_version | string | Expected TLS version if applicable |
+| expected_tls_cipher | string | Expected TLS chiper if applicable |
+| expected_srtp_crypto | string | Expected SRTP crypto chiper if applicable |
 | timer | string | control SIP session timers, possible values are: `inactive`, `optional`, `required` or `always` |
 | require_100rel | string | [RFC3262](https://www.ietf.org/rfc/rfc3262.txt) support. `force` - will reject incoming calls unless it has 100rel in Supported header, `optional` - will cause 100rel to be used if UAC indicates that it supports it. `none` by default |
 | disable_turn | bool | if `true` - global TURN configuration is ignored for this account |
@@ -587,6 +593,9 @@ Registers an account. The account can then receive calls (`accept` with `match_a
 | srtp_crypto | string | Ordered list of SRTP crypto suites to accept, `:` or `,` separated, e.g. `AEAD_AES_256_GCM,AES_CM_128_HMAC_SHA1_80`. Needs `sdes` or `dtls` in `srtp`. Default: every suite compiled in |
 | tls_ciphers | string | TLS cipher list for this action's TLS transport, `:` or `,` separated, in preference order (OpenSSL names, see `--tls-list-ciphers`). Only with `transport` `tls`, `tls6`, `sips` or `sips6`; ignored with a warning otherwise |
 | tls_version | string | Allowed TLS versions for this action's TLS transport: `tlsv1_2`, `tlsv1_3`, `tlsv1_2,tlsv1_3`, `tlsv1_2+` (1.2 and newer), `tlsv1_3+`. TLS 1.0/1.1 are not supported. Default: PJSIP default (**no TLS 1.3**) |
+| expected_tls_version | string | Expected TLS version if applicable. Also the default for an `accept` on this account |
+| expected_tls_cipher | string | Expected TLS chiper if applicable. Also the default for an `accept` on this account |
+| expected_srtp_crypto | string | Not checked on the registration (no media); the default for an `accept` on this account |
 | require_100rel | string | [RFC3262](https://www.ietf.org/rfc/rfc3262.txt) support. Depends on use of this account as UAC or UAS later. If used as UAC - see [call](#call), in a case of UAS - [accept](#accept) respectively |
 | disable_turn | bool | if `true` - global TURN configuration is ignored for this account. Used for incoming calls to this account |
 

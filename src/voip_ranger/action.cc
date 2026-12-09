@@ -502,6 +502,9 @@ void Action::init_actions_params() {
 	do_call_params.push_back(ActionParam("srtp_crypto", false, APType::apt_string));
 	do_call_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
 	do_call_params.push_back(ActionParam("tls_version", false, APType::apt_string));
+	do_call_params.push_back(ActionParam("expected_tls_version", false, APType::apt_string));
+	do_call_params.push_back(ActionParam("expected_tls_cipher", false, APType::apt_string));
+	do_call_params.push_back(ActionParam("expected_srtp_crypto", false, APType::apt_string));
 	do_call_params.push_back(ActionParam("force_contact", false, APType::apt_string));
 	do_call_params.push_back(ActionParam("hangup", false, APType::apt_integer));
 	do_call_params.push_back(ActionParam("early_cancel", false, APType::apt_integer));
@@ -539,6 +542,9 @@ void Action::init_actions_params() {
 	do_register_params.push_back(ActionParam("srtp_crypto", false, APType::apt_string));
 	do_register_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
 	do_register_params.push_back(ActionParam("tls_version", false, APType::apt_string));
+	do_register_params.push_back(ActionParam("expected_tls_version", false, APType::apt_string));
+	do_register_params.push_back(ActionParam("expected_tls_cipher", false, APType::apt_string));
+	do_register_params.push_back(ActionParam("expected_srtp_crypto", false, APType::apt_string));
 	do_register_params.push_back(ActionParam("rewrite_contact", true, APType::apt_bool));
 	do_register_params.push_back(ActionParam("disable_turn", false, APType::apt_bool));
 	do_register_params.push_back(ActionParam("contact_uri_params", false, APType::apt_string));
@@ -567,6 +573,9 @@ void Action::init_actions_params() {
 	do_accept_params.push_back(ActionParam("srtp_crypto", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("tls_ciphers", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("tls_version", false, APType::apt_string));
+	do_accept_params.push_back(ActionParam("expected_tls_version", false, APType::apt_string));
+	do_accept_params.push_back(ActionParam("expected_tls_cipher", false, APType::apt_string));
+	do_accept_params.push_back(ActionParam("expected_srtp_crypto", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("force_contact", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("play", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("record", false, APType::apt_string));
@@ -764,6 +773,9 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	string srtp_crypto {};
 	string tls_ciphers {};
 	string tls_version {};
+	string expected_tls_version {};
+	string expected_tls_cipher {};
+	string expected_srtp_crypto {};
 	string contact_params {};
 	string prack_support {"none"};
 	int expected_cause_code {200};
@@ -791,6 +803,9 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 		else if (param.name.compare("srtp_crypto") == 0) srtp_crypto = param.s_val;
 		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
 		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
+		else if (param.name.compare("expected_tls_version") == 0) expected_tls_version = param.s_val;
+		else if (param.name.compare("expected_tls_cipher") == 0) expected_tls_cipher = param.s_val;
+		else if (param.name.compare("expected_srtp_crypto") == 0) expected_srtp_crypto = param.s_val;
 		else if (param.name.compare("disable_turn") == 0) disable_turn = param.b_val;
 		else if (param.name.compare("contact_uri_params") == 0 && param.s_val.length() > 0) contact_params = param.s_val;
 		else if (param.name.compare("require_100rel") == 0 && param.s_val.length() > 0) prack_support = param.s_val;
@@ -868,6 +883,10 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	test->from = username;
 	test->type = type;
 	test->srtp = srtp;
+	// The REGISTER's own TLS connection is checked; no media, so
+	// expected_srtp_crypto only applies to calls accepted on this account.
+	test->expected_tls_version = expected_tls_version;
+	test->expected_tls_cipher = expected_tls_cipher;
 
 	LOG(logINFO) << __FUNCTION__ << " >> sip:" + account_full_name;
 
@@ -1015,6 +1034,10 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 		acc->modify(acc_cfg);
 	}
 	store_sec_opts(acc, sec);
+	// Defaults for an accept on this account (it may override each one).
+	acc->expected_tls_version = expected_tls_version;
+	acc->expected_tls_cipher = expected_tls_cipher;
+	acc->expected_srtp_crypto = expected_srtp_crypto;
 	acc->setTest(test);
 	acc->account_name = account_name;
 }
@@ -1070,6 +1093,9 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 	string srtp_crypto {};
 	string tls_ciphers {};
 	string tls_version {};
+	string expected_tls_version {};
+	string expected_tls_cipher {};
+	string expected_srtp_crypto {};
 	string force_contact {};
 	int code {200};
 	int expected_cause_code {200};
@@ -1129,6 +1155,9 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		else if (param.name.compare("srtp_crypto") == 0) srtp_crypto = param.s_val;
 		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
 		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
+		else if (param.name.compare("expected_tls_version") == 0) expected_tls_version = param.s_val;
+		else if (param.name.compare("expected_tls_cipher") == 0) expected_tls_cipher = param.s_val;
+		else if (param.name.compare("expected_srtp_crypto") == 0) expected_srtp_crypto = param.s_val;
 		else if (param.name.compare("force_contact") == 0) force_contact = param.s_val;
 		else if (param.name.compare("late_start") == 0) late_start = param.b_val;
 		else if (param.name.compare("wait_until") == 0) wait_until = get_call_state_from_string(param.s_val);
@@ -1331,6 +1360,10 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 	acc->expected_setup_duration = expected_setup_duration;
 	acc->expected_setup_duration_range = expected_setup_duration_range;
 	acc->expected_codec = expected_codec;
+	// Not given: keep the value set by register (or an earlier accept).
+	if (!expected_tls_version.empty()) acc->expected_tls_version = expected_tls_version;
+	if (!expected_tls_cipher.empty()) acc->expected_tls_cipher = expected_tls_cipher;
+	if (!expected_srtp_crypto.empty()) acc->expected_srtp_crypto = expected_srtp_crypto;
 }
 
 void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck> &checks, const SipHeaderVector &x_headers) {
@@ -1354,6 +1387,9 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 	string srtp_crypto {};
 	string tls_ciphers {};
 	string tls_version {};
+	string expected_tls_version {};
+	string expected_tls_cipher {};
+	string expected_srtp_crypto {};
 	int expected_cause_code {200};
 	call_state_t wait_until {INV_STATE_NULL};
 	float min_mos {0.0};
@@ -1411,6 +1447,9 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		else if (param.name.compare("srtp_crypto") == 0) srtp_crypto = param.s_val;
 		else if (param.name.compare("tls_ciphers") == 0) tls_ciphers = param.s_val;
 		else if (param.name.compare("tls_version") == 0) tls_version = param.s_val;
+		else if (param.name.compare("expected_tls_version") == 0) expected_tls_version = param.s_val;
+		else if (param.name.compare("expected_tls_cipher") == 0) expected_tls_cipher = param.s_val;
+		else if (param.name.compare("expected_srtp_crypto") == 0) expected_srtp_crypto = param.s_val;
 		else if (param.name.compare("force_contact") == 0) force_contact = param.s_val;
 		else if (param.name.compare("max_duration") == 0) max_duration = param.i_val;
 		else if (param.name.compare("max_ring_duration") == 0 && param.i_val != 0) max_ring_duration = param.i_val;
@@ -1666,6 +1705,9 @@ void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck
 		test->play = play;
 		test->play_dtmf = play_dtmf;
 		test->expected_dtmf = expected_dtmf;
+		test->expected_tls_version = expected_tls_version;
+		test->expected_tls_cipher = expected_tls_cipher;
+		test->expected_srtp_crypto = expected_srtp_crypto;
 		test->min_mos = min_mos;
 		test->max_duration = max_duration;
 		test->max_ring_duration = max_ring_duration;

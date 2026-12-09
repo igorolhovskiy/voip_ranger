@@ -381,6 +381,10 @@ class Test {
 		std::string tls_version;
 		std::string tls_cipher;
 		std::string srtp_crypto;
+		// Expected values (case-insensitive string match); empty = not checked.
+		std::string expected_tls_version;
+		std::string expected_tls_cipher;
+		std::string expected_srtp_crypto;
 		void *sip_transport {nullptr};
 		int call_count {-1};
 		bool rtp_stats_ready{false};
@@ -459,6 +463,10 @@ class TestAccount : public Account {
 		std::vector<int> tls_ciphers;
 		unsigned tls_proto {0};
 		std::vector<std::string> srtp_crypto;
+		// Copied onto each accepted call's Test (see Test::expected_tls_version).
+		std::string expected_tls_version;
+		std::string expected_tls_cipher;
+		std::string expected_srtp_crypto;
 		std::string cancel_behavoir {""};
 		std::string account_name {""};
 		call_state_t wait_state;
