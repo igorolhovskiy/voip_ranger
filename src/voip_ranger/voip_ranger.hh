@@ -26,6 +26,7 @@
 #include <vector>
 #include <mutex>
 #include <map>
+#include <regex>
 #include <pj/file_access.h>
 #include "ezxml/ezxml.h"
 #include <sstream>
@@ -402,6 +403,60 @@ class Test {
 		std::vector<ExpectedNotifyEvent> expected_notify_events;
 };
 
+// Per-call settings of one "accept" action. An account holds one default spec
+// (accept without match_from; the last such accept wins) and any number of
+// filtered specs (accept with match_from, one per distinct regex string).
+// onIncomingCall() selects one spec per INVITE and builds the call's Test from it.
+struct AcceptSpec {
+	std::string label {"default"};
+	vector<ActionCheck> checks;
+	SipHeaderVector x_headers;
+	int call_count {-1};
+	int code {200};
+	std::string reason;
+	int expected_cause_code {200};
+	int hangup_duration {0};
+	int max_duration {0};
+	int ring_duration {0};
+	int response_delay {0};
+	int re_invite_interval {0};
+	bool early_media {false};
+	bool late_start {false};
+	bool rtp_stats {false};
+	float min_mos {0.0};
+	std::string play;
+	std::string play_dtmf;
+	std::string expected_dtmf;
+	std::string recording;
+	bool record_early {false};
+	// When set, each accepted call's recording filename gets a unique
+	// "_<accept_record_index>" suffix so concurrent/sequential calls on this
+	// spec never overwrite each other. Decided once in do_accept from the
+	// configured call_count; the running index counts accepted calls (1-based).
+	bool index_recording {false};
+	int accept_record_index {0};
+	call_state_t wait_state {INV_STATE_NULL};
+	std::string cancel_behavoir;
+	bool fail_on_accept {false};
+	// Incoming REFER policy; copied onto each call's Test in onIncomingCall().
+	bool process_transfers {true};
+	int refer_reply_code {202};
+	int refer_notify_status {200};
+	int expected_duration {0};
+	DurationRange expected_duration_range;
+	int expected_setup_duration {0};
+	DurationRange expected_setup_duration_range;
+	std::string expected_codec;
+	// Copied onto each accepted call's Test (see Test::expected_tls_version).
+	std::string expected_tls_version;
+	std::string expected_tls_cipher;
+	std::string expected_srtp_crypto;
+	// Empty for the default spec. Otherwise a regex searched in the printed
+	// From header of the incoming INVITE (compiled once in do_accept).
+	std::string match_from;
+	std::regex match_from_re;
+};
+
 class TestAccount : public Account {
 	public:
 		std::vector<TestCall *> calls;
@@ -417,43 +472,27 @@ class TestAccount : public Account {
 		virtual void onInstantMessage(OnInstantMessageParam &prm);
 		virtual void onInstantMessageStatus(OnInstantMessageStatusParam &prm);
 		virtual void onMwiInfo(OnMwiInfoParam &prm) override;
+		// Accept specs (see AcceptSpec). Guarded by spec_mutex: do_accept and
+		// do_wait run on the main thread, onIncomingCall on the PJSIP thread.
+		// Never keep an AcceptSpec* after releasing the mutex, and never call
+		// into PJSIP from the main thread while holding it.
+		AcceptSpec default_spec;
+		std::vector<AcceptSpec> filtered_specs;
+		std::mutex spec_mutex;
+		// Caller must hold spec_mutex. Returns the spec for an INVITE whose
+		// printed From header is from_hdr. Candidates are the filtered specs whose
+		// regex matches, in declaration order, then the default spec. The first
+		// candidate with call_count != 0 (or fail_on_accept) wins; if all are exhausted, the first
+		// candidate (so the extra call is reported against it as unexpected).
+		AcceptSpec *select_spec(const std::string &from_hdr);
 		Test *mwi_test {nullptr};
-		int hangup_duration {0};
-		int re_invite_interval {0};
-		int max_duration {0};
-		int ring_duration {0};
-		int response_delay {0};
-		int expected_duration {0};
-		DurationRange expected_duration_range;
-		int expected_setup_duration {0};
-		DurationRange expected_setup_duration_range;
-		std::string expected_codec {};
-		bool rtp_stats {false};
-		float min_mos {0.0};
-		bool late_start {false};
 		bool unregistering {false};
 		std::string force_contact;
-		bool early_media {false};
-		bool fail_on_accept {false};
 		bool disable_turn {false};
-		// Incoming REFER policy; copied onto each call's Test in onIncomingCall().
-		bool process_transfers {true};
-		int refer_reply_code {202};
-		int refer_notify_status {200};
-		std::string recording {""};
-		bool record_early {false};
-		// When set, each accepted call's recording filename gets a unique
-		// "_<accept_record_index>" suffix so concurrent/sequential calls on this
-		// account never overwrite each other. Decided once in do_accept from the
-		// configured call_count; the running index counts accepted calls (1-based).
-		bool index_recording {false};
-		int accept_record_index {0};
-		SipHeaderVector x_headers;
-		int call_count {-1};
 		int message_count {-1};
+		// Account-level play file (set in Config::createAccount); default_spec.play
+		// is seeded from it.
 		std::string play;
-		std::string play_dtmf;
-		std::string expected_dtmf {};
 		std::string timer;
 		std::string srtp;
 		// Resolved TLS / SRTP crypto settings the account was configured with
@@ -463,17 +502,18 @@ class TestAccount : public Account {
 		std::vector<int> tls_ciphers;
 		unsigned tls_proto {0};
 		std::vector<std::string> srtp_crypto;
-		// Copied onto each accepted call's Test (see Test::expected_tls_version).
+		// Set by register (and by accept when given); each accept seeds its spec
+		// from these, so "not given" keeps the value from register/earlier accept.
 		std::string expected_tls_version;
 		std::string expected_tls_cipher;
 		std::string expected_srtp_crypto;
-		std::string cancel_behavoir {""};
 		std::string account_name {""};
-		call_state_t wait_state;
+		// accept_label/code/reason/x_headers/checks are also written by
+		// accept_message and read by its handler. Incoming calls use the spec.
 		std::string accept_label;
 		std::string reason;
-		int code;
-		int expected_cause_code;
+		int code {200};
+		SipHeaderVector x_headers;
 		vector<ActionCheck> checks;
 };
 

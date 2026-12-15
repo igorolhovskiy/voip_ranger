@@ -1199,13 +1199,28 @@ void TestAccount::setTest(Test *ptest) {
 TestAccount::TestAccount() {
 	test = NULL;
 	config = NULL;
-	hangup_duration = 0;
-	max_duration = 0;
-	ring_duration = 0;
-	early_media = false;
-	response_delay = 0;
-	call_count = -1;
 	accept_label = "default";
+}
+
+AcceptSpec *TestAccount::select_spec(const std::string &from_hdr) {
+	if (filtered_specs.empty()) {
+		return &default_spec;
+	}
+	std::vector<AcceptSpec *> candidates;
+	for (auto &spec : filtered_specs) {
+		if (std::regex_search(from_hdr, spec.match_from_re)) {
+			candidates.push_back(&spec);
+		}
+	}
+	candidates.push_back(&default_spec);
+	// A fail_on_accept spec has no call budget (call_count is usually 0) but
+	// always claims a matching call, so it is reported as "should not happen".
+	for (auto spec : candidates) {
+		if (spec->call_count != 0 || spec->fail_on_accept) {
+			return spec;
+		}
+	}
+	return candidates.front();
 }
 
 TestAccount::~TestAccount() {
@@ -1245,9 +1260,26 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 	TestCall *call = new TestCall(this, iprm.callId);
 	pjsip_rx_data *pjsip_data = (pjsip_rx_data *) iprm.rdata.pjRxData;
 
+	// Held until the last read/decrement of the selected spec (see spec_mutex).
+	std::lock_guard<std::mutex> spec_lock(spec_mutex);
+	AcceptSpec *spec = &default_spec;
+	if (!filtered_specs.empty()) {
+		std::string from_hdr;
+		if (pjsip_data->msg_info.from) {
+			char buf[1024];
+			int len = pjsip_hdr_print_on(pjsip_data->msg_info.from, buf, sizeof(buf) - 1);
+			if (len > 0) {
+				from_hdr.assign(buf, len);
+			}
+		}
+		spec = select_spec(from_hdr);
+		LOG(logINFO) << __FUNCTION__ << ": from[" << from_hdr << "] selected accept spec label["
+		             << spec->label << "] match_from[" << spec->match_from << "]";
+	}
+
 	std::string message;
 	message.append(pjsip_data->msg_info.msg_buf, pjsip_data->msg_info.len);
-	check_checks(checks, pjsip_data->msg_info.msg, message);
+	check_checks(spec->checks, pjsip_data->msg_info.msg, message);
 
 	CallInfo ci = call->getInfo();
 	CallOpParam prm;
@@ -1257,28 +1289,28 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 	if (!call->test) {
 		LOG(logINFO)<<__FUNCTION__<<" Creating new accept test";
 
-		if (expected_cause_code < 100 || expected_cause_code > 700) {
-			expected_cause_code = 200;
+		if (spec->expected_cause_code < 100 || spec->expected_cause_code > 700) {
+			spec->expected_cause_code = 200;
 		}
 		string type("accept");
 
-		LOG(logINFO)<<__FUNCTION__<<": max call duration["<< hangup_duration <<"]";
+		LOG(logINFO)<<__FUNCTION__<<": max call duration["<< spec->hangup_duration <<"]";
 
 		call->test = new Test(config, type);
-		call->test->checks = checks;
-		call->test->hangup_duration = hangup_duration;
-		call->test->max_duration = max_duration;
-		call->test->ring_duration = ring_duration;
-		call->test->early_media = early_media;
-		call->test->response_delay = response_delay;
-		call->test->re_invite_interval = re_invite_interval;
-		call->test->expected_cause_code = expected_cause_code;
-		call->test->cancel_behavoir = cancel_behavoir;
-		call->test->fail_on_accept = fail_on_accept;
-		call->test->process_transfers = process_transfers;
-		call->test->refer_reply_code = refer_reply_code;
-		call->test->refer_notify_status = refer_notify_status;
-		if (fail_on_accept) {
+		call->test->checks = spec->checks;
+		call->test->hangup_duration = spec->hangup_duration;
+		call->test->max_duration = spec->max_duration;
+		call->test->ring_duration = spec->ring_duration;
+		call->test->early_media = spec->early_media;
+		call->test->response_delay = spec->response_delay;
+		call->test->re_invite_interval = spec->re_invite_interval;
+		call->test->expected_cause_code = spec->expected_cause_code;
+		call->test->cancel_behavoir = spec->cancel_behavoir;
+		call->test->fail_on_accept = spec->fail_on_accept;
+		call->test->process_transfers = spec->process_transfers;
+		call->test->refer_reply_code = spec->refer_reply_code;
+		call->test->refer_notify_status = spec->refer_notify_status;
+		if (spec->fail_on_accept) {
 			// do_accept() decremented total_tasks_count assuming no call would
 			// arrive and thus no result would be emitted. A call did arrive, so
 			// update_result() will emit a result (json_result_count += 1); restore
@@ -1286,24 +1318,24 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 			config->total_tasks_count += 1;
 
 			LOG(logINFO) << __FUNCTION__ << " restoring task counter to " << config->total_tasks_count << " due to unexpected incoming call";
-		} else if (call_count == 0) {
-			// The account's accept/call_count is already 0, so the call is unexpected.
+		} else if (spec->call_count == 0) {
+			// The accept's call_count is already 0, so the call is unexpected.
 			// Flag the test so update_result()
 			call->test->unexpected_call = true;
 			config->total_tasks_count += 1;
 
 			LOG(logINFO) << __FUNCTION__ << " increasing task counter to " << config->total_tasks_count << " due to incoming call beyond call_count";
 		}
-		call->test->expected_duration = expected_duration;
-		call->test->expected_duration_range = expected_duration_range;
-		call->test->expected_setup_duration = expected_setup_duration;
-		call->test->expected_setup_duration_range = expected_setup_duration_range;
-		call->test->expected_codec = expected_codec;
-		call->test->min_mos = min_mos;
-		call->test->expected_dtmf = expected_dtmf;
-		call->test->expected_tls_version = expected_tls_version;
-		call->test->expected_tls_cipher = expected_tls_cipher;
-		call->test->expected_srtp_crypto = expected_srtp_crypto;
+		call->test->expected_duration = spec->expected_duration;
+		call->test->expected_duration_range = spec->expected_duration_range;
+		call->test->expected_setup_duration = spec->expected_setup_duration;
+		call->test->expected_setup_duration_range = spec->expected_setup_duration_range;
+		call->test->expected_codec = spec->expected_codec;
+		call->test->min_mos = spec->min_mos;
+		call->test->expected_dtmf = spec->expected_dtmf;
+		call->test->expected_tls_version = spec->expected_tls_version;
+		call->test->expected_tls_cipher = spec->expected_tls_cipher;
+		call->test->expected_srtp_crypto = spec->expected_srtp_crypto;
 
 		LOG(logINFO)<<__FUNCTION__<<": local["<< ci.localUri <<"]";
 
@@ -1311,7 +1343,7 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 		call->test->local_uri = ci.localUri;
 		call->test->remote_user = ci.remoteUri;
 		call->test->remote_uri = ci.remoteUri;
-		call->test->label = accept_label;
+		call->test->label = spec->label;
 		call->test->sip_call_id = ci.callIdString;
 		call->test->transport = pjsip_data->tp_info.transport->type_name;
 		call->test->peer_socket = iprm.rdata.srcAddress;
@@ -1323,37 +1355,31 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 			}
 		}
 		call->test->state = VPT_RUN_WAIT;
-		call->test->rtp_stats = rtp_stats = true;
+		call->test->rtp_stats = spec->rtp_stats = true;
 
-		LOG(logINFO) <<__FUNCTION__<<": rtp_stats:" << rtp_stats;
+		LOG(logINFO) <<__FUNCTION__<<": rtp_stats:" << spec->rtp_stats;
 
-		call->test->late_start = late_start;
+		call->test->late_start = spec->late_start;
 		call->test->force_contact = force_contact;
-		call->test->code = (pjsip_status_code) code;
-		call->test->reason = reason;
-		call->test->play = play;
-		if (index_recording) {
-			accept_record_index += 1;
-			call->test->recording = make_indexed_recording(recording, accept_record_index);
+		call->test->code = (pjsip_status_code) spec->code;
+		call->test->reason = spec->reason;
+		call->test->play = spec->play;
+		if (spec->index_recording) {
+			spec->accept_record_index += 1;
+			call->test->recording = make_indexed_recording(spec->recording, spec->accept_record_index);
 		} else {
-			call->test->recording = recording;
+			call->test->recording = spec->recording;
 		}
-		call->test->record_early = record_early;
+		call->test->record_early = spec->record_early;
 
-		LOG(logINFO) <<__FUNCTION__<<": play file:" << play;
+		LOG(logINFO) <<__FUNCTION__<<": play file:" << spec->play;
 
-		if (wait_state != INV_STATE_NULL) {
+		if (spec->wait_state != INV_STATE_NULL) {
 			call->test->state = VPT_RUN_WAIT;
 		}
 
-		call->test->play_dtmf = play_dtmf;
+		call->test->play_dtmf = spec->play_dtmf;
 	}
-	// calls.push_back(call);
-
-	// if (call_count > 0) {
-	// 	call_count -= 1;
-	// 	call->test->call_count = call_count;
-	// }
 
 	// Guarded: config->calls is scanned by do_wait (main thread) and
 	// vr_on_rx_request under checking_calls.
@@ -1361,19 +1387,16 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 	config->calls.push_back(call);
 	config->checking_calls.unlock();
 
-	for (auto x_hdr : x_headers) {
+	for (auto x_hdr : spec->x_headers) {
 		prm.txOption.headers.push_back(x_hdr);
 	}
 
-	if (response_delay > 0) {
-		LOG(logINFO) << __FUNCTION__ << ": Not answering to the call due to response delay: " << response_delay << " ms";
+	if (spec->response_delay > 0) {
+		LOG(logINFO) << __FUNCTION__ << ": Not answering to the call due to response delay: " << spec->response_delay << " ms";
 
-		//CallOpParam prm_100;
-		//prm_100.statusCode = PJSIP_SC_TRYING;
-		//call->answer(prm_100);
 		calls.push_back(call);
-		if (call_count > 0) {
-			call_count -= 1;
+		if (spec->call_count > 0) {
+			spec->call_count -= 1;
 		}
 		config->new_calls_lock.lock();
 		config->new_calls.push_back(call);
@@ -1388,28 +1411,28 @@ void TestAccount::onIncomingCall(OnIncomingCallParam &iprm) {
 	prm_100.statusCode = PJSIP_SC_TRYING;
 	call->answer(prm_100);
 
-	LOG(logINFO) << __FUNCTION__ << " reply code:" << code << " reason:" << reason;
+	LOG(logINFO) << __FUNCTION__ << " reply code:" << spec->code << " reason:" << spec->reason;
 
-	if (code  >= 100 && code <= 699) {
-		prm.statusCode = (pjsip_status_code) code;
+	if (spec->code  >= 100 && spec->code <= 699) {
+		prm.statusCode = (pjsip_status_code) spec->code;
 	} else {
 		prm.statusCode = PJSIP_SC_OK;
 	}
 
-	if (ring_duration > 0) {
+	if (spec->ring_duration > 0) {
 			prm.statusCode = PJSIP_SC_RINGING;
-			if (early_media) {
+			if (spec->early_media) {
 				prm.statusCode = PJSIP_SC_PROGRESS;
 			}
-	} else if (reason.size() > 0) {
-		prm.reason = reason;
+	} else if (spec->reason.size() > 0) {
+		prm.reason = spec->reason;
 	}
 	call->answer(prm);
 
 	calls.push_back(call);
 
-	if (call_count > 0) {
-		call_count -= 1;
+	if (spec->call_count > 0) {
+		spec->call_count -= 1;
 	}
 	config->new_calls_lock.lock();
 	config->new_calls.push_back(call);
@@ -2231,6 +2254,10 @@ TestAccount* Config::createAccount(AccountConfig acc_cfg) {
 	AccountInfo acc_inf = account->getInfo();
 	LOG(logINFO) << __FUNCTION__<< ": ["<< acc_inf.id << "]["<<acc_inf.uri<<"]";
 	account->play = play_silence;
+	{
+		std::lock_guard<std::mutex> lock(account->spec_mutex);
+		account->default_spec.play = play_silence;
+	}
 	return account;
 }
 
@@ -2507,11 +2534,10 @@ void VoipRangerEndpoint::onSelectAccount(OnSelectAccountParam &param) {
 	if (!account) {
 		return;
 	}
-	LOG(logINFO) << __FUNCTION__ << " account_index:" << param.accountIndex << " response_delay:" << account->response_delay << " ring_duration:" << account->ring_duration;
-	// if (account->response_delay > 0) {
-	// 	LOG(logINFO) << __FUNCTION__ << " account_index:" << param.accountIndex << " response_delay:" << account->response_delay ;
-	// 	pj_thread_sleep(account->response_delay);
-	// }
+	{
+		std::lock_guard<std::mutex> lock(account->spec_mutex);
+		LOG(logINFO) << __FUNCTION__ << " account_index:" << param.accountIndex << " response_delay:" << account->default_spec.response_delay << " ring_duration:" << account->default_spec.ring_duration;
+	}
 	AccountInfo acc_info = account->getInfo();
 	param.accountIndex = acc_info.id;
 }

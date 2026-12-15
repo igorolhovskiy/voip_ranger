@@ -510,6 +510,7 @@ Answers incoming calls. One test result per received call.
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | match_account | string | account that will receive this call: an `account` made via `register`, falling back to match the user part of an incoming call RURI, or `default` to catch all.</br>*Note, in this case account parameters specified at `register` will override account-specific parameters that are defined here, for ex. `transport` or `srtp`* |
+| match_from | string | additional filter, that allows filter multiple calls on a same account based on a From header in a regex-way |
 | label | string | test description or label |
 | transport | string | force a specific transport for all messages on accepted calls. Default: all available transports |
 | force_contact | string | optional URI to be put as Contact for accept account. Helps bypass NAT-related issues during inbound call testing |

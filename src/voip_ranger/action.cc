@@ -551,6 +551,7 @@ void Action::init_actions_params() {
 	do_register_params.push_back(ActionParam("require_100rel", false, APType::apt_string));
 	// do_accept
 	do_accept_params.push_back(ActionParam("match_account", false, APType::apt_string));
+	do_accept_params.push_back(ActionParam("match_from", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("transport", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("label", false, APType::apt_string));
 	do_accept_params.push_back(ActionParam("cancel", false, APType::apt_string));
@@ -1038,6 +1039,14 @@ void Action::do_register(const vector<ActionParam> &params, const vector<ActionC
 	acc->expected_tls_version = expected_tls_version;
 	acc->expected_tls_cipher = expected_tls_cipher;
 	acc->expected_srtp_crypto = expected_srtp_crypto;
+	{
+		// Incoming calls handled by the default spec see them as before
+		// (an account created only by register accepts calls with them).
+		std::lock_guard<std::mutex> lock(acc->spec_mutex);
+		acc->default_spec.expected_tls_version = expected_tls_version;
+		acc->default_spec.expected_tls_cipher = expected_tls_cipher;
+		acc->default_spec.expected_srtp_crypto = expected_srtp_crypto;
+	}
 	acc->setTest(test);
 	acc->account_name = account_name;
 }
@@ -1107,9 +1116,11 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 	bool process_transfers {true};
 	int refer_reply_code {202};
 	int refer_notify_status {200};
+	string match_from {};
 
 	for (auto param : params) {
 		if (param.name.compare("match_account") == 0) account_name = param.s_val;
+		else if (param.name.compare("match_from") == 0) match_from = param.s_val;
 		else if (param.name.compare("process_transfers") == 0) process_transfers = param.b_val;
 		else if (param.name.compare("refer_reply_code") == 0) refer_reply_code = param.i_val;
 		else if (param.name.compare("refer_notify_status") == 0) refer_notify_status = param.i_val;
@@ -1186,7 +1197,19 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		}
 	}
 
-	// REFER policy: stored on the account, copied onto each call's Test in
+	// match_from: compiled once here, searched per incoming INVITE.
+	std::regex match_from_re;
+	if (!match_from.empty()) {
+		try {
+			match_from_re = std::regex(match_from);
+		} catch (const std::regex_error &e) {
+			fail_action(config, type, label.empty() ? "accept_default" : label, "", account_name,
+			            "invalid match_from regex: " + match_from + " (" + e.what() + ")");
+			return;
+		}
+	}
+
+	// REFER policy: stored on the accept spec, copied onto each call's Test in
 	// onIncomingCall(), resolved per-dialog in mod_voip_ranger.
 	validate_refer_policy(__FUNCTION__, process_transfers, refer_reply_code, refer_notify_status);
 
@@ -1317,53 +1340,96 @@ void Action::do_accept(const vector<ActionParam> &params, const vector<ActionChe
 		code = 200;
 	}
 
-	acc->hangup_duration = hangup_duration;
-	acc->re_invite_interval = re_invite_interval;
-	acc->response_delay = response_delay;
-	acc->max_duration = max_duration;
-	acc->ring_duration = ring_duration;
-	acc->accept_label = label;
-	acc->rtp_stats = rtp_stats;
-	acc->min_mos = min_mos;
-	acc->late_start = late_start;
-	acc->play = play;
-	acc->recording = recording;
-	acc->record_early = record_early;
+	AcceptSpec spec;
+	spec.label = label;
+	spec.checks = checks;
+	spec.x_headers = x_headers;
+	spec.call_count = call_count;
+	spec.code = code;
+	spec.reason = reason;
+	spec.expected_cause_code = expected_cause_code;
+	spec.hangup_duration = hangup_duration;
+	spec.max_duration = max_duration;
+	spec.ring_duration = ring_duration;
+	spec.response_delay = response_delay;
+	spec.re_invite_interval = re_invite_interval;
+	spec.early_media = early_media;
+	spec.late_start = late_start;
+	spec.rtp_stats = rtp_stats;
+	spec.min_mos = min_mos;
+	spec.play = play;
+	spec.play_dtmf = play_dtmf;
+	spec.expected_dtmf = expected_dtmf;
+	spec.recording = recording;
+	spec.record_early = record_early;
 	// Index per-call recording filenames when more than one call may be accepted
 	// (call_count > 1, or -1 meaning unlimited). "auto" already yields a unique
-	// per-call-id filename, so it needs no extra suffix. Reset the running index
-	// so it restarts at 1 for this accept action.
-	acc->index_recording = (call_count > 1 || call_count == -1) && recording.length() > 0 && recording != "auto";
-	acc->accept_record_index = 0;
-	acc->play_dtmf = play_dtmf;
-	acc->expected_dtmf = expected_dtmf;
-	acc->timer = timer;
-	acc->early_media = early_media;
-	acc->wait_state = wait_until;
-	acc->reason = reason;
-	acc->code = code;
-	acc->expected_cause_code = expected_cause_code;
-	acc->call_count = call_count;
-	acc->x_headers = x_headers;
-	acc->checks = checks;
-	acc->srtp = srtp;
-	acc->force_contact = force_contact;
-	acc->cancel_behavoir = cancel_behavoir;
-	acc->fail_on_accept	= fail_on_accept;
-	acc->disable_turn = disable_turn;
-	acc->process_transfers = process_transfers;
-	acc->refer_reply_code = refer_reply_code;
-	acc->refer_notify_status = refer_notify_status;
-	acc->account_name = account_name;
-	acc->expected_duration = expected_duration;
-	acc->expected_duration_range = expected_duration_range;
-	acc->expected_setup_duration = expected_setup_duration;
-	acc->expected_setup_duration_range = expected_setup_duration_range;
-	acc->expected_codec = expected_codec;
+	// per-call-id filename, so it needs no extra suffix. The running index
+	// starts at 1 for this accept action.
+	spec.index_recording = (call_count > 1 || call_count == -1) && recording.length() > 0 && recording != "auto";
+	spec.accept_record_index = 0;
+	spec.wait_state = wait_until;
+	spec.cancel_behavoir = cancel_behavoir;
+	spec.fail_on_accept = fail_on_accept;
+	spec.process_transfers = process_transfers;
+	spec.refer_reply_code = refer_reply_code;
+	spec.refer_notify_status = refer_notify_status;
+	spec.expected_duration = expected_duration;
+	spec.expected_duration_range = expected_duration_range;
+	spec.expected_setup_duration = expected_setup_duration;
+	spec.expected_setup_duration_range = expected_setup_duration_range;
+	spec.expected_codec = expected_codec;
 	// Not given: keep the value set by register (or an earlier accept).
 	if (!expected_tls_version.empty()) acc->expected_tls_version = expected_tls_version;
 	if (!expected_tls_cipher.empty()) acc->expected_tls_cipher = expected_tls_cipher;
 	if (!expected_srtp_crypto.empty()) acc->expected_srtp_crypto = expected_srtp_crypto;
+	spec.expected_tls_version = acc->expected_tls_version;
+	spec.expected_tls_cipher = acc->expected_tls_cipher;
+	spec.expected_srtp_crypto = acc->expected_srtp_crypto;
+	spec.match_from = match_from;
+	spec.match_from_re = match_from_re;
+
+	// Account-level settings (they configure the PJSIP account, or are shared
+	// with accept_message).
+	acc->accept_label = label;
+	acc->timer = timer;
+	acc->srtp = srtp;
+	acc->force_contact = force_contact;
+	acc->disable_turn = disable_turn;
+	acc->account_name = account_name;
+
+	// Store the spec: replace the default (no match_from) or the filtered spec
+	// with the same regex string, else append a new filtered spec.
+	std::lock_guard<std::mutex> lock(acc->spec_mutex);
+	AcceptSpec *old = nullptr;
+	if (match_from.empty()) {
+		old = &acc->default_spec;
+	} else {
+		for (auto &s : acc->filtered_specs) {
+			if (s.match_from == match_from) {
+				old = &s;
+				break;
+			}
+		}
+	}
+	if (old) {
+		// The replaced spec's outstanding calls will never be attributed to it:
+		// refund the tasks it still holds. A fail_on_accept spec holds none
+		// (+1 in Config::process, -1 above); unlimited (-1) or exhausted (0)
+		// specs hold none either.
+		if (!old->fail_on_accept && old->call_count > 0) {
+			config->total_tasks_count -= old->call_count;
+
+			LOG(logINFO) << __FUNCTION__ << " decreasing task counter to " << config->total_tasks_count
+			             << " due to accept[" << old->label << "] match_from[" << old->match_from
+			             << "] replaced with " << old->call_count << " call(s) left";
+		}
+		*old = spec;
+	} else {
+		acc->filtered_specs.push_back(spec);
+	}
+	LOG(logINFO) << __FUNCTION__ << " accept spec label[" << label << "] match_from[" << match_from
+	             << "] call_count[" << call_count << "] stored on account[" << account_name << "]";
 }
 
 void Action::do_call(const vector<ActionParam> &params, const vector<ActionCheck> &checks, const SipHeaderVector &x_headers) {
@@ -2528,8 +2594,17 @@ void Action::do_wait(const vector<ActionParam> &params) {
 				tests_running += 1;
 			}
 			// accept/call_count, are considered "tests_running" when maximum duration is either not specified or reached.
-			if (account->call_count > 0 && (duration_ms > 0 || duration_ms == -1)) {
-				tests_running += 1;
+			// One per accept spec (default and match_from) still expecting calls.
+			if (duration_ms > 0 || duration_ms == -1) {
+				std::lock_guard<std::mutex> lock(account->spec_mutex);
+				if (account->default_spec.call_count > 0) {
+					tests_running += 1;
+				}
+				for (auto &spec : account->filtered_specs) {
+					if (spec.call_count > 0) {
+						tests_running += 1;
+					}
+				}
 			}
 			// accept/message_count, are considered "tests_running" when maximum duration is either not specified or reached.
 			if (account->message_count > 0 && (duration_ms > 0 || duration_ms == -1)) {
@@ -2779,31 +2854,58 @@ void Action::do_wait(const vector<ActionParam> &params) {
 	// The timeout itself is not an error: accounts with fail_on_accept expect
 	// no calls at all, so their pending count is not a failure.
 	if (complete_all && timed_out && initial_duration_ms > 0) {
+		// What a missing-calls FAIL needs from a spec; collected under
+		// spec_mutex, reported after releasing it.
+		struct MissingCalls {
+			std::string label;
+			int expected_cause_code;
+			int call_count;
+		};
 		for (auto & account : config->accounts) {
-			if (account->call_count <= 0 || account->fail_on_accept) {
+			std::vector<MissingCalls> missing;
+			{
+				std::lock_guard<std::mutex> lock(account->spec_mutex);
+				auto collect = [&missing](AcceptSpec &spec) {
+					if (spec.call_count <= 0 || spec.fail_on_accept) {
+						return;
+					}
+					MissingCalls m;
+					m.label = spec.label;
+					m.expected_cause_code = spec.expected_cause_code;
+					m.call_count = spec.call_count;
+					missing.push_back(m);
+					spec.call_count = 0;
+				};
+				for (auto &spec : account->filtered_specs) {
+					collect(spec);
+				}
+				collect(account->default_spec);
+			}
+			if (missing.empty()) {
 				continue;
 			}
-			LOG(logINFO) << __FUNCTION__ << ": accept[" << account->accept_label << "] still expects "
-			             << account->call_count << " call(s) that never arrived, reporting FAIL";
-			// The accept budgeted one task per expected call, but the whole
-			// shortfall is reported as a single FAIL result: shrink the task
-			// counter so every emitted result keeps a matching task.
-			if (account->call_count > 1) {
-				config->total_tasks_count -= account->call_count - 1;
-				LOG(logINFO) << __FUNCTION__ << " decreasing task counter to " << config->total_tasks_count
-				             << " due to expected calls that never arrived";
-			}
 			AccountInfo acc_inf = account->getInfo();
-			Test *test = new Test(config, "accept");
-			test->label = account->accept_label;
-			test->expected_cause_code = account->expected_cause_code;
-			// call_count > 0 makes update_result() report FAIL with "Still N calls left"
-			test->call_count = account->call_count;
-			test->local_user = acc_inf.uri;
-			test->local_uri = acc_inf.uri;
-			test->update_result();
-			delete test;
-			account->call_count = 0;
+			for (auto &m : missing) {
+				LOG(logINFO) << __FUNCTION__ << ": accept[" << m.label << "] still expects "
+				             << m.call_count << " call(s) that never arrived, reporting FAIL";
+				// The accept budgeted one task per expected call, but the whole
+				// shortfall is reported as a single FAIL result: shrink the task
+				// counter so every emitted result keeps a matching task.
+				if (m.call_count > 1) {
+					config->total_tasks_count -= m.call_count - 1;
+					LOG(logINFO) << __FUNCTION__ << " decreasing task counter to " << config->total_tasks_count
+					             << " due to expected calls that never arrived";
+				}
+				Test *test = new Test(config, "accept");
+				test->label = m.label;
+				test->expected_cause_code = m.expected_cause_code;
+				// call_count > 0 makes update_result() report FAIL with "Still N calls left"
+				test->call_count = m.call_count;
+				test->local_user = acc_inf.uri;
+				test->local_uri = acc_inf.uri;
+				test->update_result();
+				delete test;
+			}
 		}
 	}
 }
